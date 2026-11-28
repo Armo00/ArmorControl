@@ -18,6 +18,7 @@ namespace ArmorOverhaul.ArmorControl.Core
         private RuntimeMetrics latestMetrics = RuntimeMetrics.Empty;
         private VesselStructureSnapshot latestStructure = VesselStructureSnapshot.Empty;
         private VesselImageSnapshot latestVesselImage = VesselImageSnapshot.Empty;
+        private VesselEffectsSnapshot latestVesselEffects;
         private readonly object recorderSync = new object();
         private readonly FlightRecorderSample[] recorderSamples = new FlightRecorderSample[3000];
         private FlightRecorderSample latestRecorder;
@@ -55,6 +56,12 @@ namespace ArmorOverhaul.ArmorControl.Core
         internal VesselImageSnapshot LatestVesselImage
         {
             get { return Volatile.Read(ref latestVesselImage); }
+        }
+
+        internal VesselEffectsSnapshot LatestVesselEffects { get { return Volatile.Read(ref latestVesselEffects); } }
+        internal void PublishVesselEffects(VesselEffectsSnapshot snapshot)
+        {
+            Interlocked.Exchange(ref latestVesselEffects, snapshot);
         }
 
         internal FlightRecorderSample LatestRecorder

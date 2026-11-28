@@ -15,8 +15,18 @@ namespace LandingPoc
         internal double Radius, RotationRate, Latitude, Longitude, EastSpeed, NorthSpeed;
         internal double WaypointLatitude, WaypointLongitude, WaypointHeight;
         internal double MaxDeltaV, PositionTolerance, DryMass, FuelReserve;
-        internal double GlideRollRate = AttitudeGuidance.ReferenceRollRate / AttitudeGuidance.Degree, CurrentGlideBank;
+        internal double GlideRollRate = AttitudeGuidance.ReferenceRollRate / AttitudeGuidance.Degree, CurrentGlideBank = 0;
+        // Observed arrow direction in the retrograde, pitch-up and lateral basis.
+        internal AttitudeVector CurrentGlideDirection;
         internal double PreferredGlideAoa = double.NaN, PreferredGlideBank;
+        internal bool TrackLiveGlide;
+        internal bool KeepLocalApproach;
+        internal double LocalApproachRadius;
+        internal double CurrentGlideBankRate = double.NaN, GlideTimeAvailable = double.NaN;
+        internal DirectGlideAero DirectGlideAero;
+        internal GlideOffsets ObservedGlideOffsets, RequestedGlideOffsets;
+        internal double GlideHandoffWeight = 1;
+        internal double GlideCommandAge = double.PositiveInfinity;
         // East, north and up at the captured position.
         internal AttitudeVector BoostbackBodyAxis;
         internal double BoostbackTurnRate;
@@ -42,6 +52,9 @@ namespace LandingPoc
     internal sealed class BoostbackPreviewResult
     {
         internal string Status;
+        internal string GlideDecision;
+        internal bool KeepingLocalApproach;
+        internal double HeldGlideMiss = double.NaN;
         internal BoostbackApproach GlideApproach;
         internal int Footprints, ScreenedFootprints, VerifiedCandidates;
         internal int BoostbackBanks, BoostbackTrials, BoostbackBurnFailures, BoostbackFuelFailures, BoostbackLandingFailures;
@@ -59,9 +72,10 @@ namespace LandingPoc
         internal double Lat, Lon, MissEast, MissNorth, MissDistance, TotalSeconds;
         internal double ForecastLatitude, ForecastLongitude, ForecastEast, ForecastNorth;
         internal double BoostFuel, RecoveryFuel, FuelAtTouchdown, PitchAoa, GlideBank;
+        internal GlideOffsets? DirectGlide;
         internal double UpDeltaV, BoostThrustDeltaV, PrecisionMinimumThrust;
         internal RecoveryBurnDirections BurnDirections;
-        internal bool JointPlan;
+        internal bool JointPlan, ReturnOnly;
         internal double DeltaV => Controller.Norm(Controller.Norm(EastDeltaV, NorthDeltaV), UpDeltaV);
         internal double PoweredDeltaV => BoostThrustDeltaV + Touchdown.EntryDeltaV;
         internal BoostbackApproach Copy() => (BoostbackApproach)MemberwiseClone();
@@ -91,6 +105,14 @@ namespace LandingPoc
                 return new BoostbackPreviewResult { Status = "invalid_aoa_range" };
             if (!Valid(input)) return new BoostbackPreviewResult { Status = "invalid_snapshot" };
             return new BoostbackPreview(input, stop).Plan(includeGlide);
+        }
+
+        internal static BoostbackPreviewResult PlanReturn(BoostbackPreviewInput input, CancellationToken stop)
+        {
+            if (input?.Settings != null && !(input.MinimumAoa <= input.DefaultAoa && input.DefaultAoa <= input.MaximumAoa))
+                return new BoostbackPreviewResult { Status = "invalid_aoa_range" };
+            if (!Valid(input)) return new BoostbackPreviewResult { Status = "invalid_snapshot" };
+            return new BoostbackPreview(input, stop).Plan(includeGlide: false, returnOnly: true);
         }
 
         private static bool Valid(BoostbackPreviewInput x)
@@ -136,19 +158,27 @@ namespace LandingPoc
             };
         }
 
-        private BoostbackPreviewResult Plan(bool includeGlide)
+        private BoostbackPreviewResult Plan(bool includeGlide, bool returnOnly = false)
         {
             var output = new BoostbackPreviewResult();
             var elapsed = Stopwatch.StartNew();
+            if (includeGlide && input.TrackLiveGlide && input.MaxDeltaV == 0)
+            {
+                if (input.DirectGlideAero == null) PlanLiveGlide(output);
+                else PlanDirectGlide(output);
+                output.Footprints = footprints;
+                output.RunMilliseconds = elapsed.Elapsed.TotalMilliseconds;
+                return output;
+            }
             EngineGroup[] banks = Array.Empty<EngineGroup>();
-            bool usePreferred = input.MaxDeltaV == 0 &&
+            bool usePreferred = !returnOnly && input.MaxDeltaV == 0 &&
                 input.PreferredGlideAoa >= input.MinimumAoa && input.PreferredGlideAoa <= input.MaximumAoa &&
                 (input.PreferredGlideAoa != input.DefaultAoa || input.PreferredGlideBank != 0);
             var preferredAir = usePreferred ? PitchAtmosphere(input.PreferredGlideAoa) : null;
             BoostbackApproach retained = preferredAir == null ? null :
                 Trace(null, 0, 0, input.PreferredGlideAoa, preferredAir, input.PreferredGlideBank);
             BoostbackApproach baseline = !includeGlide && retained != null ? retained :
-                Trace(null, 0, 0, input.DefaultAoa, input.DefaultAtmosphere);
+                Trace(null, 0, 0, input.DefaultAoa, input.DefaultAtmosphere, returnOnly: returnOnly);
             output.Baseline = baseline;
             BoostbackApproach best = baseline != null && baseline.Safe ? baseline : null;
             if (Reached(best))
@@ -163,10 +193,11 @@ namespace LandingPoc
                 {
                     stop.ThrowIfCancellationRequested();
                     output.BoostbackBanks++;
-                    BoostbackApproach attempt = Refine(bank, baseline);
+                    BoostbackApproach attempt = Refine(bank, baseline, returnOnly: returnOnly);
                     if (attempt != null && attempt.Engines != 0 && Better(attempt, output.BestPowered)) output.BestPowered = attempt;
                     if (Better(attempt, best)) best = attempt;
-                    if (Reached(best) || footprints >= MaximumFootprints) break;
+                    if (Reached(best) || footprints >= MaximumFootprints ||
+                        returnOnly && TargetedLandingGuidance.CanStartBoostbackWithTrim(output.BestPowered, baseline)) break;
                 }
                 output.Status = Reached(best) ? "planned" :
                     banks.Length == 0 ? "no_engine_group" : "no_solution_in_budget";
@@ -174,7 +205,7 @@ namespace LandingPoc
 
             output.DefaultAoa = best;
             if (Reached(best)) output.FirstFlyableMilliseconds = elapsed.Elapsed.TotalMilliseconds;
-            if (!includeGlide && input.Settings.OptimizeRecoveryTrajectory && banks.Length != 0)
+            if (!returnOnly && !includeGlide && input.Settings.OptimizeRecoveryTrajectory && banks.Length != 0)
                 SearchJoint(output, banks, baseline, elapsed);
             if (!includeGlide && output.Status == "no_solution_in_budget" &&
                 TargetedLandingGuidance.CanStartBoostbackWithTrim(output.BestPowered, baseline))
@@ -184,6 +215,13 @@ namespace LandingPoc
                 output.FirstFlyableMilliseconds = elapsed.Elapsed.TotalMilliseconds;
             }
             if (includeGlide) PlanGlide(output, best, retained, preferredAir != null);
+            if (returnOnly)
+            {
+                if (output.Status == "planned" || output.Status == "planned_with_trim") output.Status = "return_planned";
+                output.DefaultAoa = AsReturnOnly(output.DefaultAoa);
+                output.Baseline = AsReturnOnly(output.Baseline);
+                output.BestPowered = AsReturnOnly(output.BestPowered);
+            }
             output.Footprints = footprints;
             output.BoostbackTrials = poweredTrials;
             output.BoostbackBurnFailures = burnFailures;
@@ -191,6 +229,16 @@ namespace LandingPoc
             output.BoostbackLandingFailures = landingFailures;
             output.RunMilliseconds = elapsed.Elapsed.TotalMilliseconds;
             return output;
+        }
+
+        private static BoostbackApproach AsReturnOnly(BoostbackApproach approach)
+        {
+            if (approach?.Touchdown.HasPoint != true) return null;
+            var result = approach.Copy();
+            result.Safe = false;
+            result.ReturnOnly = true;
+            result.Touchdown.Status = "return_only";
+            return result;
         }
 
         private void PlanGlide(BoostbackPreviewResult output, BoostbackApproach boost,
@@ -297,15 +345,19 @@ namespace LandingPoc
                 g.Max > 0 && FootprintAtmosphere.Finite(g.Lead)).ToArray();
             var banks = new List<EngineGroup>();
             var inside = Comparer<EngineGroup>.Create(EngineGroup.InsideFirst);
-            // Resolve the lowest stable controllable single before trying
-            // any of the powered trajectories. A balanced inner bank is the
-            // fallback on installations with no steerable single.
             var singles = usable.Where(g => g.Count == 1).OrderBy(Controller.MinimumRunningThrust)
                 .ThenBy(g => g, inside).ThenBy(g => g.Balance).ThenBy(g => g.Mask).ToArray();
+            var centeredSingles = singles.Where(g => g.CenteredSingle).ToArray();
+            long centerMask = centeredSingles.Aggregate(0L, (mask, g) => mask | g.Mask);
+            // Initial and Fine share the precision engine. Keep a usable center
+            // engine in the main bank so it can remain lit across both transitions.
+            if (centerMask != 0) singles = centeredSingles;
             var precisionOrder = usable.OrderBy(g => g, inside).ThenBy(g => g.Count)
                 .ThenBy(g => g.Balance).ThenBy(g => g.Mask).ToArray();
-            foreach (EngineGroup bank in usable.OrderBy(g => ExpiringStarts(g.Mask))
-                .ThenByDescending(g => Math.Min(cap, g.Max)).ThenBy(g => g.Count).ThenBy(g => g.Balance).ThenBy(g => g.Mask))
+            foreach (EngineGroup bank in usable.Where(g => centerMask == 0 || (g.Mask & centerMask) != 0)
+                .OrderBy(g => ExpiringStarts(g.Mask)).ThenByDescending(g => Math.Min(cap, g.Max))
+                .ThenByDescending(g => centerMask != 0 && g.CenteredInstallation)
+                .ThenBy(g => g.Count).ThenBy(g => g.Balance).ThenBy(g => g.Mask))
             {
                 EngineGroup inner = singles.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask) ??
                     precisionOrder.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask &&
@@ -328,8 +380,9 @@ namespace LandingPoc
 
         private BoostbackApproach Refine(EngineGroup bank, BoostbackApproach baseline,
             RecoveryBurnDirections directions = default, bool screen = false, int limit = MaximumFootprints,
-            Stopwatch budget = null, BoostbackApproach seed = null)
+            Stopwatch budget = null, BoostbackApproach seed = null, bool returnOnly = false)
         {
+            double acceptDistance = returnOnly ? TargetedLandingGuidance.BoostbackCutoffWindow : input.PositionTolerance;
             double fallback = (input.Flight.Vz + Math.Sqrt(input.Flight.Vz * input.Flight.Vz +
                 2 * input.Settings.Gravity * (input.Flight.SeaLevelAltitude - input.WaypointHeight))) / input.Settings.Gravity;
             double time = Math.Max(5, baseline?.TotalSeconds ?? fallback);
@@ -342,12 +395,13 @@ namespace LandingPoc
                 (baseline == null ? waypointNorth / time - input.NorthSpeed : -baseline.MissNorth / time);
             ClampDeltaV(ref seedEast, ref seedNorth, directions.BoostPitch);
             BoostbackApproach Try(double east, double north) =>
-                Test(bank, east, north, directions, screen, limit, budget);
+                Test(bank, east, north, directions, screen, limit, budget, returnOnly);
             BoostbackApproach candidate = Try(seedEast, seedNorth);
             if (candidate == null && budget == null) candidate = Try(seedEast * 0.5, seedNorth * 0.5);
             if (candidate == null && budget == null) candidate = baseline;
             BoostbackApproach best = candidate != null && candidate.Safe ? candidate : null;
-            for (int pass = 0; pass < 5 && candidate != null && !Reached(best) && HasTraceBudget(limit, budget); pass++)
+            for (int pass = 0; pass < 5 && candidate != null && (best == null || best.MissDistance > acceptDistance) &&
+                HasTraceBudget(limit, budget); pass++)
             {
                 double epsilon = Math.Min(5, Math.Max(1, input.MaxDeltaV / 10));
                 double east = candidate.EastDeltaV, north = candidate.NorthDeltaV;
@@ -380,11 +434,12 @@ namespace LandingPoc
             footprints < limit && (budget == null || budget.ElapsedMilliseconds < JointBudgetMilliseconds);
 
         private BoostbackApproach Test(EngineGroup bank, double east, double north, RecoveryBurnDirections directions,
-            bool screen, int limit, Stopwatch budget)
+            bool screen, int limit, Stopwatch budget, bool returnOnly)
         {
             if (!HasTraceBudget(limit, budget) || Controller.Norm(east, north) > HorizontalBudget(directions.BoostPitch) + 1e-8)
                 return null;
-            return Trace(bank, east, north, input.DefaultAoa, input.DefaultAtmosphere, directions: directions, screen: screen);
+            return Trace(bank, east, north, input.DefaultAoa, input.DefaultAtmosphere,
+                directions: directions, screen: screen, returnOnly: returnOnly);
         }
 
         private static bool TryCorrection(BoostbackApproach origin, BoostbackApproach east, BoostbackApproach north,
@@ -417,7 +472,8 @@ namespace LandingPoc
         }
 
         private BoostbackApproach Trace(EngineGroup bank, double east, double north, double aoa,
-            FootprintAtmosphere atmosphere, double roll = 0, RecoveryBurnDirections directions = default, bool screen = false)
+            FootprintAtmosphere atmosphere, double roll = 0, RecoveryBurnDirections directions = default, bool screen = false,
+            bool returnOnly = false, GlideOffsets? directGlide = null)
         {
             stop.ThrowIfCancellationRequested();
             double vertical = Controller.Norm(east, north) * Math.Tan(directions.BoostPitch * Degree);
@@ -428,7 +484,7 @@ namespace LandingPoc
             var trial = new BoostbackApproach
             {
                 EastDeltaV = east, NorthDeltaV = north, UpDeltaV = vertical, BurnDirections = directions,
-                PitchAoa = aoa, GlideBank = roll, Heading = double.NaN
+                PitchAoa = aoa, GlideBank = roll, Heading = double.NaN, DirectGlide = directGlide
             };
             var engines = input.Engines;
             if (deltaV > 0)
@@ -448,15 +504,16 @@ namespace LandingPoc
                     return null;
                 }
                 engines = AfterIgnition(engines, used, ref flight.Restartable);
+                if (returnOnly && flight.Restartable == 0) return null;
             }
 
-            var forecast = FinishTrace(motion, flight, engines, trial, atmosphere, screen);
+            var forecast = FinishTrace(motion, flight, engines, trial, atmosphere, screen, returnOnly);
             if (deltaV > 0 && forecast?.Safe != true) landingFailures++;
             return forecast;
         }
 
         private BoostbackApproach FinishTrace(TrajectoryState motion, Flight flight, Engine[] engines,
-            BoostbackApproach trial, FootprintAtmosphere atmosphere, bool screen = false)
+            BoostbackApproach trial, FootprintAtmosphere atmosphere, bool screen = false, bool returnOnly = false)
         {
             double aoa = trial.PitchAoa, roll = trial.GlideBank;
             if (!CoastToHandoff(ref motion, atmosphere, flight.Mass, aoa, roll, out double coast)) return null;
@@ -485,21 +542,22 @@ namespace LandingPoc
                 controller.ObserveBoostbackAltitude(settings.EntryBurnAltitude + 1);
             controller.EntryTiltDegrees = trial.BurnDirections.EntryTilt + input.EntryTiltDegrees;
             FootprintAtmosphere entryAir = EntryAtmosphere(controller.EntryTiltDegrees);
-            footprints++;
-            if (screen) screenedFootprints++;
-            var glide = new FootprintGlideSteering(roll, input.GlideRollRate, input.CurrentGlideBank);
-            bool saveGlideStart = !screen && input.Settings.OptimizeRecoveryTrajectory && trial.Engines != 0;
-            var landing = controller.CaptureFootprint(flight, atmosphere, input.Radius, glide, entryAir, screen, saveGlideStart)(stop);
-            if (!landing.HasPoint) return null;
             double alongEast = horizontal < 0.02 ? 0 : ve / horizontal;
             double alongNorth = horizontal < 0.02 ? 1 : vn / horizontal;
+            footprints++;
+            if (screen) screenedFootprints++;
+            var glide = trial.DirectGlide.HasValue ? new FootprintGlideSteering(new DirectGlideForecast(
+                input.DirectGlideAero, input.ObservedGlideOffsets, trial.DirectGlide.Value, settings.AttitudeResponseSeconds,
+                input.GlideTimeAvailable, input.GlideHandoffWeight)) : GlideSteering(aoa, roll);
+            bool saveGlideStart = !screen && !returnOnly && input.Settings.OptimizeRecoveryTrajectory && trial.Engines != 0;
+            var landing = controller.CaptureFootprint(flight, atmosphere, input.Radius, glide, entryAir,
+                screen, saveGlideStart, returnOnly)(stop);
+            if (!landing.HasPoint) return null;
             trial.ForecastLatitude = lat;
             trial.ForecastLongitude = lon;
             trial.ForecastEast = alongEast;
             trial.ForecastNorth = alongNorth;
-            FootprintGeometry.Destination(lat, lon,
-                alongNorth * landing.Along + alongEast * landing.Cross,
-                alongEast * landing.Along - alongNorth * landing.Cross, input.Radius, out trial.Lat, out trial.Lon);
+            FootprintDestination(lat, lon, alongEast, alongNorth, landing, out trial.Lat, out trial.Lon);
             FootprintGeometry.Deviation(input.WaypointLatitude, input.WaypointLongitude, trial.Lat, trial.Lon, input.Radius,
                 out trial.MissDistance, out _, out trial.MissEast, out trial.MissNorth);
             if (!FootprintAtmosphere.Finite(trial.MissEast) || !FootprintAtmosphere.Finite(trial.MissNorth)) return null;
@@ -507,7 +565,7 @@ namespace LandingPoc
             trial.TotalSeconds = trial.CutoffSeconds + coast + landing.Seconds;
             trial.RecoveryFuel = flight.Mass - landing.TouchdownMass;
             trial.FuelAtTouchdown = landing.TouchdownMass - input.DryMass;
-            trial.Safe = (screen ? landing.Status == "screened" : landing.Status == "estimated") &&
+            trial.Safe = (screen || returnOnly ? landing.Status == "screened" : landing.Status == "estimated") &&
                 trial.FuelAtTouchdown >= input.FuelReserve;
             return trial;
         }
@@ -527,8 +585,6 @@ namespace LandingPoc
             double clock = 0;
             double remaining = trial.DeltaV;
             double cap = input.Settings.ThrustLimitFor(Phase.Boostback) * Settings.G0;
-            double timeToGround = (flight.Vz + Math.Sqrt(flight.Vz * flight.Vz +
-                2 * input.Settings.Gravity * (flight.SeaLevelAltitude - input.WaypointHeight))) / input.Settings.Gravity;
             EngineGroup lit = null;
             long requested = 0;
             double ignitionAt = double.PositiveInfinity, readyAt = 0;
@@ -545,9 +601,10 @@ namespace LandingPoc
                 else
                 {
                     double angle = Math.Acos(Math.Max(-1, Math.Min(1, axis.Dot(direction)))) / Degree;
-                    double fineAcceleration = Math.Min(cap, precision.Max / flight.Mass);
+                    // The initial burn estimate has no rolling cutoff forecast.
+                    // Live guidance chooses Fine from the resulting cutoff miss.
                     stage = TargetedLandingGuidance.BoostbackStageFor(stage, angle, lit != null,
-                        remaining, remaining * Math.Max(1, timeToGround - clock), fineAcceleration, input.Settings);
+                        double.PositiveInfinity, input.Settings);
                     long mask = TargetedLandingGuidance.BoostbackMask(stage, precision.Mask, full.Mask);
                     if (mask != requested)
                     {
@@ -668,8 +725,22 @@ namespace LandingPoc
             if (!atmosphere.Acceleration(altitude, horizontal.Length, vertical, mass, pitched,
                 out double along, out double radial, out double cross, roll)) return false;
             AttitudeVector heading = horizontal.Unit;
-            aero = heading * along + up * radial + up.Cross(heading) * cross;
+            aero = heading * along + up * radial + GeographicSideAxis(heading, up) * cross;
             return true;
+        }
+
+        // FAR measures positive crossrange along up × velocity in KSP's left-handed world.
+        // In the planner's right-handed geographic frame the same direction is along × up.
+        private static AttitudeVector GeographicSideAxis(AttitudeVector along, AttitudeVector up) => along.Cross(up);
+
+        private void FootprintDestination(double latitude, double longitude, double alongEast, double alongNorth,
+            TouchdownEstimate landing, out double resultLatitude, out double resultLongitude)
+        {
+            var along = new AttitudeVector(alongEast, alongNorth, 0);
+            var side = GeographicSideAxis(along, new AttitudeVector(0, 0, 1));
+            var offset = along * landing.Along + side * landing.Cross;
+            FootprintGeometry.Destination(latitude, longitude, offset.Y, offset.X, input.Radius,
+                out resultLatitude, out resultLongitude);
         }
 
         private AttitudeVector Acceleration(AttitudeVector r, AttitudeVector v)

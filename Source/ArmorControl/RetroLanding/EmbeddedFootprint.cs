@@ -29,6 +29,14 @@ namespace KspRetroLanding
         private FinePrint.Waypoint footprintWaypoint;
         private CelestialBody footprintBody;
         private bool footprintFailed;
+        private TargetedRecovery footprintTarget;
+        private AttitudeVector footprintCorrection;
+        private double footprintCorrectionAt, footprintCapturedAt;
+        private double footprintNominalMiss = double.NaN;
+        // Consecutive touchdown forecasts for the same aim point, so the CSV
+        // can show when two nearly simultaneous forecasts separate.
+        private double footprintPredictionEast = double.NaN, footprintPredictionNorth = double.NaN;
+        private double footprintPredictionDelta = double.NaN;
 
         private void CancelFootprintWork()
         {
@@ -56,6 +64,10 @@ namespace KspRetroLanding
             footprintWaypoint = null;
             footprintBody = null;
             footprintFailed = false;
+            footprintTarget = null;
+            footprintCorrection = default;
+            footprintNominalMiss = double.NaN;
+            footprintPredictionEast = footprintPredictionNorth = footprintPredictionDelta = double.NaN;
             nextFootprint = nextRetroAero = nextPitchAero = nextFootprintWaypoint = 0;
         }
 
@@ -109,14 +121,19 @@ namespace KspRetroLanding
             }
             float now = Time.realtimeSinceStartup;
             LandingTuning tuning = Tuning;
+            TargetedRecovery steeringTarget = PoweredWaypoint(command);
             if (command.Phase != footprintPhase || command.Engines != footprintBank ||
-                !tuning.SameFlightSettings(footprintTuning))
+                steeringTarget != footprintTarget || !tuning.SameFlightSettings(footprintTuning))
             {
                 CancelFootprintWork();
                 footprintResult = null;
                 footprintPhase = command.Phase;
                 footprintBank = command.Engines;
                 footprintTuning = tuning;
+                footprintTarget = steeringTarget;
+                footprintCorrection = default;
+                footprintNominalMiss = double.NaN;
+                footprintPredictionEast = footprintPredictionNorth = footprintPredictionDelta = double.NaN;
                 nextFootprint = 0;
             }
 
@@ -134,7 +151,18 @@ namespace KspRetroLanding
                 footprintStop = null;
                 footprintWork = null;
                 if (finished.Status == TaskStatus.RanToCompletion)
+                {
                     footprintResult = FootprintReadback(finished.Result, footprintOrigin);
+                    if (steeringTarget != null)
+                    {
+                        AttitudeVector chosen = finished.Result.PoweredCorrection;
+                        footprintCorrection = new AttitudeVector(
+                            chosen.X * footprintOrigin.AlongEast + chosen.Y * footprintOrigin.CrossEast,
+                            chosen.X * footprintOrigin.AlongNorth + chosen.Y * footprintOrigin.CrossNorth, 0);
+                        footprintCorrectionAt = footprintCapturedAt;
+                        footprintNominalMiss = finished.Result.PoweredNominalMiss;
+                    }
+                }
                 else
                 {
                     _ = finished.Exception;
@@ -143,7 +171,7 @@ namespace KspRetroLanding
             }
             if (footprintWork == null && now >= nextFootprint)
             {
-                nextFootprint = now + 1;
+                nextFootprint = now + (steeringTarget == null ? 1 : 0.45f);
                 bool pitchAvailable = cfg.CoastPitchAoaDegrees == 0 || footprintPitchAero.Valid;
                 var atmosphere = SampledFootprintAtmosphere(body.atmosphere ? body.atmosphereDepth : 0, footprintPressure,
                     footprintRetroAero, cfg.CoastPitchAoaDegrees == 0 ? footprintRetroAero : footprintPitchAero, pitchAvailable,
@@ -152,11 +180,32 @@ namespace KspRetroLanding
                 // Match the footprint frame to actual surface motion even
                 // when terminal guidance is tracking a terrain-avoidance velocity.
                 Vector3d lateral = velocity - Vector3d.Dot(velocity, up) * up;
-                if (lateral.sqrMagnitude > 0.0025) flight.LateralThrustAcceleration *= Vector3d.Dot(horizontal, lateral.normalized);
-                var simulate = controller.CaptureFootprint(flight, atmosphere, body.Radius);
+                if (lateral.sqrMagnitude > 0.0025)
+                {
+                    Vector3d along = lateral.normalized;
+                    flight.LateralThrustAcceleration = Vector3d.Dot(previousThrustAcceleration, along);
+                    flight.CrossThrustAcceleration = Vector3d.Dot(previousThrustAcceleration, Vector3d.Cross(up, along));
+                }
+                footprintCapturedAt = flight.UniversalTime ?? 0;
                 footprintStop = new CancellationTokenSource();
                 CancellationToken token = footprintStop.Token;
-                footprintWork = Task.Run(() => simulate(token), token);
+                if (steeringTarget != null)
+                {
+                    FootprintOrigin origin = footprintOrigin;
+                    FootprintGeometry.Deviation(origin.Latitude, origin.Longitude, steeringTarget.Latitude,
+                        steeringTarget.Longitude, body.Radius, out _, out _, out double east, out double north);
+                    var goal = new AttitudeVector(east * origin.AlongEast + north * origin.AlongNorth,
+                        east * origin.CrossEast + north * origin.CrossNorth, 0);
+                    var retained = new AttitudeVector(footprintCorrection.X * origin.AlongEast + footprintCorrection.Y * origin.AlongNorth,
+                        footprintCorrection.X * origin.CrossEast + footprintCorrection.Y * origin.CrossNorth, 0);
+                    var simulate = controller.CaptureFootprintModel(flight, atmosphere, body.Radius);
+                    footprintWork = Task.Run(() => PoweredWaypointSteering.Choose(simulate, goal, retained, token), token);
+                }
+                else
+                {
+                    var simulate = controller.CaptureFootprint(flight, atmosphere, body.Radius);
+                    footprintWork = Task.Run(() => simulate(token), token);
+                }
             }
 
             if (now >= nextFootprintWaypoint)
@@ -175,9 +224,53 @@ namespace KspRetroLanding
                     FootprintGeometry.Deviation(targeted?.Latitude ?? footprintWaypoint.latitude,
                         targeted?.Longitude ?? footprintWaypoint.longitude, value.Latitude, value.Longitude, body.Radius,
                         out value.MissDistance, out value.MissBearing, out value.MissEast, out value.MissNorth);
+                // Distance between this forecast and the previous one for the
+                // same aim point. A large value with unchanged commands is the
+                // jump the flight review reported.
+                if (FootprintAtmosphere.Finite(value.MissEast) && FootprintAtmosphere.Finite(value.MissNorth))
+                {
+                    if (FootprintAtmosphere.Finite(footprintPredictionEast) && FootprintAtmosphere.Finite(footprintPredictionNorth))
+                    {
+                        double east = value.MissEast - footprintPredictionEast;
+                        double north = value.MissNorth - footprintPredictionNorth;
+                        footprintPredictionDelta = Math.Sqrt(east * east + north * north);
+                    }
+                    footprintPredictionEast = value.MissEast;
+                    footprintPredictionNorth = value.MissNorth;
+                }
+                else
+                    footprintPredictionEast = footprintPredictionNorth = footprintPredictionDelta = double.NaN;
                 footprintResult = value;
             }
             return footprintResult;
+        }
+
+        private TargetedRecovery PoweredWaypoint(Command command) =>
+            targeted != null && targeted.Body == vessel.mainBody && targeted.Leg == TargetedLeg.Recovery &&
+            !targeted.StandardFallback && !command.Emergency && (command.Phase == Phase.Main || command.Phase == Phase.Final)
+                ? targeted : null;
+
+        private Vector3d CorrectPoweredWaypoint(Command command, Flight flight, Vector3d requested,
+            Vector3d up, double remaining, double now, out double thrustAcceleration)
+        {
+            thrustAcceleration = 0;
+            if (footprintTarget == null || footprintTarget != PoweredWaypoint(command) ||
+                footprintPhase != command.Phase || footprintBank != command.Engines ||
+                command.Engines == 0 || (flight.EstablishedThrust & command.Engines) != command.Engines ||
+                footprintCorrection.Length < 1e-6 || now - footprintCorrectionAt > 1.4)
+                return requested;
+            double max = 0;
+            for (int i = 0; i < engines.Count; i++)
+                if ((command.Engines & (1L << i)) != 0) max += engines[i].Max;
+            double vertical = Vector3d.Dot(requested, up);
+            TargetedBasis(up, out Vector3d east, out Vector3d north);
+            Vector3d correction = east * footprintCorrection.X + north * footprintCorrection.Y;
+            Vector3d corrected = WorldDirection(PoweredWaypointSteering.AddCorrection(command.Phase,
+                AttitudeCoordinates(requested - vertical * up), AttitudeCoordinates(correction), vertical,
+                Math.Min(cfg.MaxG * Settings.G0, max / flight.Mass), flight.SurfaceHorizontalSpeed ?? flight.Vx, remaining));
+            Vector3d result = corrected + vertical * up;
+            if (command.Phase == Phase.Main) thrustAcceleration = result.magnitude;
+            return result;
         }
 
         private void SampleFootprintAero(CelestialBody body, Flight flight, Vector3d velocity, Vector3d up, float now)

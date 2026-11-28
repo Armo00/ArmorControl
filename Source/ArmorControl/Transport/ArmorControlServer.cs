@@ -25,6 +25,7 @@ namespace ArmorOverhaul.ArmorControl.Transport
         private readonly string webRoot;
         private readonly MainThreadBridge bridge;
         private readonly string accessToken;
+        private readonly bool kosAvailable;
         private string language;
         private readonly ConcurrentDictionary<string, ClientSession> clients = new ConcurrentDictionary<string, ClientSession>();
         private CancellationTokenSource cancellation;
@@ -42,12 +43,13 @@ namespace ArmorOverhaul.ArmorControl.Transport
         {
         }
 
-        internal ArmorControlServer(IPAddress bindAddress, int port, string webRoot, MainThreadBridge bridge, string accessToken = null, string language = "en-US")
+        internal ArmorControlServer(IPAddress bindAddress, int port, string webRoot, MainThreadBridge bridge, string accessToken = null, string language = "en-US", bool kosAvailable = false)
         {
             this.port = port;
             this.webRoot = EnsureDirectorySeparator(Path.GetFullPath(webRoot));
             this.bridge = bridge;
             this.accessToken = accessToken ?? string.Empty;
+            this.kosAvailable = kosAvailable;
             SetLanguage(language);
             BindAddress = bindAddress ?? IPAddress.Any;
         }
@@ -61,6 +63,20 @@ namespace ArmorOverhaul.ArmorControl.Transport
         }
 
         internal int ClientCount { get { return clients.Count; } }
+        internal bool HasKosSubscribers
+        {
+            get
+            {
+                foreach (var entry in clients) if (entry.Value.KosSubscribed) return true;
+                return false;
+            }
+        }
+
+        internal void PublishKos(string screen)
+        {
+            foreach (var entry in clients)
+                if (entry.Value.KosSubscribed) entry.Value.PublishKos(screen);
+        }
         internal int VesselImageClientCount { get { return Volatile.Read(ref vesselImageClients); } }
         internal string LastError { get { return Volatile.Read(ref lastError); } }
 
@@ -167,7 +183,7 @@ namespace ArmorOverhaul.ArmorControl.Transport
                         return;
                     }
                     if (request.Path == "/ws/vessel")
-                        await HandleVesselImageWebSocket(stream, request, serverToken).ConfigureAwait(false);
+                        await HandleVesselImageWebSocket(socket, stream, request, serverToken).ConfigureAwait(false);
                     else
                         await HandleWebSocket(socket, stream, request, serverToken).ConfigureAwait(false);
                     return;
@@ -307,7 +323,7 @@ namespace ArmorOverhaul.ArmorControl.Transport
             using (var client = new ClientSession(clientId, socket, stream, linked))
             {
                 // Queue hello before making the session visible to the broadcaster.
-                client.EnqueueText(WireProtocol.Hello(clientId));
+                client.EnqueueText(WireProtocol.Hello(clientId, kosAvailable));
                 if (!clients.TryAdd(clientId, client))
                 {
                     return;
@@ -322,11 +338,15 @@ namespace ArmorOverhaul.ArmorControl.Transport
                 AutomationSnapshot latestAutomation = bridge.LatestAutomation;
                 if (latestAutomation != null) client.PublishAutomation(WireProtocol.Automation(latestAutomation));
                 VesselStructureSnapshot latestStructure = bridge.LatestStructure;
-                if (latestStructure != null && latestStructure.Revision > 0) client.PublishStructure(WireProtocol.VesselStructure(latestStructure));
+                if (latestStructure != null && latestStructure.Revision > 0) client.PublishStructure(Encoding.UTF8.GetBytes(WireProtocol.VesselStructure(latestStructure)));
                 Task sender = client.RunSender();
+                bool closeQueued = false;
                 try
                 {
-                    await ReceiveLoop(client, serverToken).ConfigureAwait(false);
+                    closeQueued = await ReceiveLoop(client, linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (linked.IsCancellationRequested)
+                {
                 }
                 catch (EndOfStreamException)
                 {
@@ -343,36 +363,70 @@ namespace ArmorOverhaul.ArmorControl.Transport
                     ClientSession removed;
                     clients.TryRemove(clientId, out removed);
                     bridge.Map.Subscribe(clientId, null);
+                    // The sender owns every write. Let it flush the final close frame
+                    // before cancelling; bound the wait for an unread/stalled peer.
+                    if (closeQueued && !linked.IsCancellationRequested)
+                        await Task.WhenAny(sender, Task.Delay(1000, linked.Token)).ConfigureAwait(false);
                     linked.Cancel();
+                    // NetworkStream cancellation alone does not interrupt all Mono writes.
+                    if (!sender.IsCompleted) socket.Close();
                     try { await sender.ConfigureAwait(false); } catch { }
                 }
             }
         }
 
-        private async Task HandleVesselImageWebSocket(NetworkStream stream, HttpRequest request, CancellationToken token)
+        private async Task HandleVesselImageWebSocket(TcpClient socket, NetworkStream stream, HttpRequest request, CancellationToken token)
         {
             if (!await AcceptWebSocket(stream, request, token).ConfigureAwait(false)) return;
-            Interlocked.Increment(ref vesselImageClients);
-            long lastRevision = -1;
-            try
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(token))
+            using (var client = new ClientSession(Guid.NewGuid().ToString("N"), socket, stream, linked))
+            using (token.Register(() => socket.Close()))
             {
-                while (!token.IsCancellationRequested)
+                Interlocked.Increment(ref vesselImageClients);
+                Task sender = client.RunSender();
+                client.ImageMetadata = QueryValue(request.Query, "effects") == "1";
+                Task publisher = PublishVesselImages(client, linked.Token);
+                bool closeQueued = false;
+                try
                 {
-                    VesselImageSnapshot image = bridge.LatestVesselImage;
-                    if (image != null && image.Jpeg.Length > 0 && image.Revision != lastRevision)
-                    {
-                        await WriteRawFrame(stream, 2, image.Jpeg, token).ConfigureAwait(false);
-                        lastRevision = image.Revision;
-                    }
-                    await DelayQuietly(50, token).ConfigureAwait(false);
+                    closeQueued = await ReceiveLoop(client, linked.Token, imageOnly: true).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
+                catch (IOException) { }
+                catch (SocketException) { }
+                catch (ObjectDisposedException) { }
+                finally
+                {
+                    Interlocked.Decrement(ref vesselImageClients);
+                    if (closeQueued && !linked.IsCancellationRequested)
+                        await Task.WhenAny(sender, Task.Delay(1000, linked.Token)).ConfigureAwait(false);
+                    linked.Cancel();
+                    if (!sender.IsCompleted) socket.Close();
+                    try { await sender.ConfigureAwait(false); } catch { }
+                    try { await publisher.ConfigureAwait(false); } catch { }
                 }
             }
-            catch (IOException) { }
-            catch (SocketException) { }
-            catch (ObjectDisposedException) { }
-            finally
+        }
+
+        private async Task PublishVesselImages(ClientSession client, CancellationToken token)
+        {
+            long lastRevision = -1;
+            long lastEffectsSequence = -1;
+            while (!token.IsCancellationRequested)
             {
-                Interlocked.Decrement(ref vesselImageClients);
+                VesselImageSnapshot image = bridge.LatestVesselImage;
+                if (image != null && image.Jpeg.Length > 0 && image.Revision != lastRevision)
+                {
+                    client.PublishImage(image);
+                    lastRevision = image.Revision;
+                }
+                VesselEffectsSnapshot effects = bridge.LatestVesselEffects;
+                if (client.ImageMetadata && effects != null && effects.Sequence != lastEffectsSequence)
+                {
+                    client.PublishEffects(WireProtocol.VesselEffects(effects));
+                    lastEffectsSequence = effects.Sequence;
+                }
+                await DelayQuietly(50, token).ConfigureAwait(false);
             }
         }
 
@@ -420,7 +474,7 @@ namespace ArmorOverhaul.ArmorControl.Transport
             if (length > 0) await stream.WriteAsync(payload, 0, length, token).ConfigureAwait(false);
         }
 
-        private async Task ReceiveLoop(ClientSession client, CancellationToken token)
+        private async Task<bool> ReceiveLoop(ClientSession client, CancellationToken token, bool imageOnly = false)
         {
             while (!token.IsCancellationRequested)
             {
@@ -428,17 +482,36 @@ namespace ArmorOverhaul.ArmorControl.Transport
                 if (!frame.Final)
                 {
                     client.EnqueueClose(1003, "Fragmented messages are not supported.");
-                    return;
+                    return true;
                 }
                 if (frame.Opcode == 8)
                 {
-                    client.EnqueueClose(1000, "Closing");
-                    return;
+                    if (frame.Payload.Length == 1 || frame.Payload.Length > 125)
+                        client.EnqueueClose(1002, "Invalid close payload.");
+                    else if (frame.Payload.Length >= 2 && !IsValidCloseCode((frame.Payload[0] << 8) | frame.Payload[1]))
+                        client.EnqueueClose(1002, "Invalid close status.");
+                    else
+                    {
+                        try
+                        {
+                            if (frame.Payload.Length > 2)
+                                new UTF8Encoding(false, true).GetString(frame.Payload, 2, frame.Payload.Length - 2);
+                            client.EnqueueFrame(8, frame.Payload);
+                        }
+                        catch (DecoderFallbackException) { client.EnqueueClose(1007, "Invalid close reason."); }
+                    }
+                    return true;
                 }
                 if (frame.Opcode == 9)
                 {
                     client.EnqueueFrame(10, frame.Payload);
                     continue;
+                }
+                if (frame.Opcode == 10) continue;
+                if (imageOnly)
+                {
+                    client.EnqueueClose(1003, "This channel only streams vessel images.");
+                    return true;
                 }
                 if (frame.Opcode != 1)
                 {
@@ -456,6 +529,11 @@ namespace ArmorOverhaul.ArmorControl.Transport
                 if (message.Type == "ping")
                 {
                     client.EnqueueText(WireProtocol.Pong(message.Sequence));
+                    continue;
+                }
+                if (message.Type == "kos.subscribe")
+                {
+                    if (kosAvailable) client.SetKosSubscription(WireProtocol.ReadBool(json, "active", false));
                     continue;
                 }
                 if (message.Type == "map.subscribe")
@@ -481,6 +559,13 @@ namespace ArmorOverhaul.ArmorControl.Transport
 
                 bridge.Enqueue(client.Id, message, result => client.EnqueueText(WireProtocol.Ack(result)));
             }
+            return false;
+        }
+
+        private static bool IsValidCloseCode(int code)
+        {
+            return (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 && code != 1006)
+                || (code >= 3000 && code <= 4999);
         }
 
         private async Task BroadcastLoop(CancellationToken token)
@@ -497,6 +582,14 @@ namespace ArmorOverhaul.ArmorControl.Transport
             RegularTelemetrySnapshot previousRegular = RegularTelemetrySnapshot.Empty;
             while (!token.IsCancellationRequested)
             {
+                // HTTP endpoints read the bridge directly. Nothing needs encoding
+                // for WebSocket broadcast until a realtime client is connected.
+                if (clients.IsEmpty)
+                {
+                    previousRegular = RegularTelemetrySnapshot.Empty;
+                    await DelayQuietly(10, token).ConfigureAwait(false);
+                    continue;
+                }
                 TelemetrySnapshot snapshot = bridge.LatestSnapshot;
                 string currentLanguage = Volatile.Read(ref language);
                 foreach (ClientSession client in clients.Values)
@@ -581,8 +674,8 @@ namespace ArmorOverhaul.ArmorControl.Transport
                 VesselStructureSnapshot structure = bridge.LatestStructure;
                 if (structure != null && structure.Revision != lastStructureRevision)
                 {
-                    string structureJson = WireProtocol.VesselStructure(structure);
-                    foreach (ClientSession client in clients.Values) client.PublishStructure(structureJson);
+                    byte[] payload = Encoding.UTF8.GetBytes(WireProtocol.VesselStructure(structure));
+                    foreach (ClientSession client in clients.Values) client.PublishStructure(payload);
                     lastStructureRevision = structure.Revision;
                 }
                 await DelayQuietly(10, token).ConfigureAwait(false);
@@ -802,8 +895,15 @@ namespace ArmorOverhaul.ArmorControl.Transport
             private string latestRecorder;
             private string latestFlightPanel;
             private string latestAutomation;
-            private string latestStructure;
+            private byte[] latestStructure;
             private string latestMap;
+            private readonly object kosSync = new object();
+            private volatile bool kosSubscribed;
+            private string lastKos;
+            private string latestKos;
+            private VesselImageSnapshot latestImage;
+            private string latestEffects;
+            internal bool ImageMetadata;
 
             internal ClientSession(string id, TcpClient socket, NetworkStream stream, CancellationTokenSource cancellation)
             {
@@ -848,13 +948,39 @@ namespace ArmorOverhaul.ArmorControl.Transport
                 Signal();
             }
 
-            internal void PublishStructure(string json)
+            internal void PublishStructure(byte[] payload)
             {
-                Interlocked.Exchange(ref latestStructure, json);
+                Interlocked.Exchange(ref latestStructure, payload);
                 Signal();
             }
 
             internal void PublishMap(string json) { Interlocked.Exchange(ref latestMap, json); Signal(); }
+
+            internal bool KosSubscribed { get { return kosSubscribed; } }
+
+            internal void SetKosSubscription(bool active)
+            {
+                lock (kosSync)
+                {
+                    kosSubscribed = active;
+                    lastKos = null;
+                    Interlocked.Exchange(ref latestKos, null);
+                }
+            }
+
+            internal void PublishKos(string json)
+            {
+                lock (kosSync)
+                {
+                    if (!kosSubscribed || lastKos == json) return;
+                    lastKos = json;
+                    Interlocked.Exchange(ref latestKos, json);
+                }
+                Signal();
+            }
+
+            internal void PublishImage(VesselImageSnapshot image) { Interlocked.Exchange(ref latestImage, image); Signal(); }
+            internal void PublishEffects(string json) { Interlocked.Exchange(ref latestEffects, json); Signal(); }
 
             internal void EnqueueText(string json)
             {
@@ -879,6 +1005,17 @@ namespace ArmorOverhaul.ArmorControl.Transport
 
             internal async Task RunSender()
             {
+                try { await SendLoop().ConfigureAwait(false); }
+                catch
+                {
+                    // Unblock the receiver if a write fails while it is waiting for input.
+                    try { socket.Close(); } catch { }
+                    throw;
+                }
+            }
+
+            private async Task SendLoop()
+            {
                 CancellationToken token = cancellation.Token;
                 while (!token.IsCancellationRequested)
                 {
@@ -889,6 +1026,8 @@ namespace ArmorOverhaul.ArmorControl.Transport
                     while (reliable.TryDequeue(out frame))
                     {
                         await WriteFrame(Stream, frame.Opcode, frame.Payload, token).ConfigureAwait(false);
+                        // No telemetry or queued application frames may follow Close.
+                        if (frame.Opcode == 8) return;
                     }
                     string telemetry = Interlocked.Exchange(ref latestTelemetry, null);
                     if (telemetry != null)
@@ -915,13 +1054,24 @@ namespace ArmorOverhaul.ArmorControl.Transport
                     {
                         await WriteFrame(Stream, 1, Encoding.UTF8.GetBytes(automation), token).ConfigureAwait(false);
                     }
-                    string structure = Interlocked.Exchange(ref latestStructure, null);
+                    byte[] structure = Interlocked.Exchange(ref latestStructure, null);
                     if (structure != null)
                     {
-                        await WriteFrame(Stream, 1, Encoding.UTF8.GetBytes(structure), token).ConfigureAwait(false);
+                        await WriteFrame(Stream, 1, structure, token).ConfigureAwait(false);
                     }
                     string map = Interlocked.Exchange(ref latestMap, null);
                     if (map != null) await WriteFrame(Stream, 1, Encoding.UTF8.GetBytes(map), token).ConfigureAwait(false);
+                    string kos = Interlocked.Exchange(ref latestKos, null);
+                    if (kos != null) await WriteFrame(Stream, 1, Encoding.UTF8.GetBytes(kos), token).ConfigureAwait(false);
+                    VesselImageSnapshot image = Interlocked.Exchange(ref latestImage, null);
+                    if (image != null)
+                    {
+                        // Metadata and JPEG are one coalesced item, written consecutively.
+                        if (ImageMetadata) await WriteFrame(Stream, 1, Encoding.UTF8.GetBytes(WireProtocol.VesselImageMetadata(image)), token).ConfigureAwait(false);
+                        await WriteFrame(Stream, 2, image.Jpeg, token).ConfigureAwait(false);
+                    }
+                    string effects = Interlocked.Exchange(ref latestEffects, null);
+                    if (effects != null) await WriteFrame(Stream, 1, Encoding.UTF8.GetBytes(effects), token).ConfigureAwait(false);
                 }
             }
 
@@ -937,29 +1087,9 @@ namespace ArmorOverhaul.ArmorControl.Transport
                 try { signal.Release(); } catch (SemaphoreFullException) { } catch (ObjectDisposedException) { }
             }
 
-            private static async Task WriteFrame(NetworkStream stream, int opcode, byte[] payload, CancellationToken token)
+            private static Task WriteFrame(NetworkStream stream, int opcode, byte[] payload, CancellationToken token)
             {
-                int length = payload == null ? 0 : payload.Length;
-                var header = new List<byte>(10) { (byte)(0x80 | (opcode & 0x0f)) };
-                if (length < 126)
-                {
-                    header.Add((byte)length);
-                }
-                else if (length <= ushort.MaxValue)
-                {
-                    header.Add(126);
-                    header.Add((byte)(length >> 8));
-                    header.Add((byte)length);
-                }
-                else
-                {
-                    header.Add(127);
-                    ulong value = (ulong)length;
-                    for (int shift = 56; shift >= 0; shift -= 8) header.Add((byte)(value >> shift));
-                }
-                byte[] headerBytes = header.ToArray();
-                await stream.WriteAsync(headerBytes, 0, headerBytes.Length, token).ConfigureAwait(false);
-                if (length > 0) await stream.WriteAsync(payload, 0, length, token).ConfigureAwait(false);
+                return WriteRawFrame(stream, opcode, payload, token);
             }
 
             private sealed class OutboundFrame

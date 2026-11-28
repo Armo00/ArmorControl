@@ -18,6 +18,7 @@ namespace ArmorOverhaul.ArmorControl.Rendering
         private VesselView.VesselViewer viewer;
         private RenderTexture renderTexture;
         private Texture2D readbackTexture;
+        private Material plumeMaterial;
         private string vesselId;
         private int partCount = -1;
         private long revision;
@@ -32,6 +33,9 @@ namespace ArmorOverhaul.ArmorControl.Rendering
         private FieldInfo vesselViewWorldToScreenField;
         private Matrix4x4 vesselLocalToView;
         private bool hasProjection;
+        private readonly List<RcsRenderModule> rcsModules = new List<RcsRenderModule>();
+        private long effectsSequence;
+        private float nextEffectsPublish;
 
         internal VesselImageRenderer(MainThreadBridge bridge)
         {
@@ -42,6 +46,10 @@ namespace ArmorOverhaul.ArmorControl.Rendering
         {
             if (!hasViewer || !HighLogic.LoadedSceneIsFlight || FlightGlobals.ActiveVessel == null)
             {
+                rcsModules.Clear();
+                bridge.PublishVesselEffects(null);
+                hasProjection = false;
+                redrawRequested = true;
                 return;
             }
 
@@ -59,10 +67,12 @@ namespace ArmorOverhaul.ArmorControl.Rendering
             if (colorMode == 3) RequestActiveVisualRedraw();
             if (!redrawRequested && Time.realtimeSinceStartup < nextFallbackRedraw)
             {
+                CaptureRcs(vessel);
                 return;
             }
 
             Render(vesselId);
+            CaptureRcs(vessel);
         }
 
         internal string SetMode(string mode)
@@ -148,7 +158,9 @@ namespace ArmorOverhaul.ArmorControl.Rendering
                 viewer.basicSettings.colorModeWireDull = true;
                 viewer.basicSettings.colorModeBox = 8;
                 viewer.basicSettings.displayCOM = true;
-                viewer.basicSettings.displayEngines = true;
+                // VesselView 0.8.9 only recognizes exact stock module names.
+                // Draw our own low-frequency plume overlay for all ModuleEngines subclasses.
+                viewer.basicSettings.displayEngines = false;
                 viewer.basicSettings.displayAxes = false;
                 viewer.basicSettings.displayGround = 0;
                 viewer.basicSettings.autoCenter = true;
@@ -240,11 +252,13 @@ namespace ArmorOverhaul.ArmorControl.Rendering
                 needsCenteringWarmup = false;
             }
             UpdateProjection(vessel);
+            CacheRcsProjection(vessel);
 
             RenderTexture previous = RenderTexture.active;
             try
             {
                 RenderTexture.active = renderTexture;
+                DrawEnginePlumes(vessel);
                 readbackTexture.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
                 readbackTexture.Apply(false, false);
                 byte[] jpeg = readbackTexture.EncodeToJPG(82);
@@ -274,8 +288,206 @@ namespace ArmorOverhaul.ArmorControl.Rendering
             }
         }
 
+        private Vector2 PlumePixel(Vessel vessel, Vector3 worldPoint)
+        {
+            Vector3 point = vesselLocalToView.MultiplyPoint3x4(vessel.transform.InverseTransformPoint(worldPoint));
+            return new Vector2(viewer.basicSettings.scrOffX + point.x * viewer.basicSettings.scaleFact,
+                viewer.basicSettings.scrOffY + point.y * viewer.basicSettings.scaleFact);
+        }
+
+        private sealed class RcsRenderModule
+        {
+            internal Part Part;
+            internal ModuleRCS Module;
+            internal int ModuleIndex;
+            internal readonly List<RcsRenderNozzle> Nozzles = new List<RcsRenderNozzle>();
+        }
+
+        private sealed class RcsRenderNozzle
+        {
+            internal Transform Transform;
+            internal bool Projected;
+            internal Vector2 Position, Direction;
+            internal RcsThrustWindow Thrust = new RcsThrustWindow();
+        }
+
+        // Freeze positions with the mesh image. RCS telemetry never needs a mesh redraw.
+        private void CacheRcsProjection(Vessel vessel)
+        {
+            var previous = new Dictionary<ModuleRCS, RcsRenderModule>();
+            foreach (RcsRenderModule module in rcsModules)
+                if (module.Module != null) previous[module.Module] = module;
+            rcsModules.Clear();
+            if (vessel == null || vessel.parts == null) return;
+            foreach (Part part in vessel.parts)
+            {
+                if (part == null || part.Modules == null) continue;
+                for (int m = 0; m < part.Modules.Count; m++)
+                {
+                    var rcs = part.Modules[m] as ModuleRCS;
+                    if (rcs == null || rcs.thrusterTransforms == null) continue;
+                    var entry = new RcsRenderModule { Part = part, Module = rcs, ModuleIndex = m };
+                    RcsRenderModule old; previous.TryGetValue(rcs, out old);
+                    foreach (Transform transform in rcs.thrusterTransforms)
+                    {
+                        var nozzle = new RcsRenderNozzle { Transform = transform };
+                        int index = entry.Nozzles.Count;
+                        if (old != null && index < old.Nozzles.Count && old.Nozzles[index].Transform == transform)
+                            nozzle.Thrust = old.Nozzles[index].Thrust;
+                        if (hasProjection && transform != null)
+                        {
+                            Vector2 origin = PlumePixel(vessel, transform.position);
+                            // RCS defaults to +up exhaust; useZaxis switches it to +forward.
+                            Vector3 exhaust = rcs.useZaxis ? transform.forward : transform.up;
+                            Vector2 axis = (PlumePixel(vessel, transform.position + exhaust) - origin)
+                                / Math.Max(.001f, viewer.basicSettings.scaleFact);
+                            nozzle.Projected = Finite(origin) && Finite(axis);
+                            nozzle.Position = new Vector2(origin.x / Width, 1f - origin.y / Height);
+                            nozzle.Direction = new Vector2(axis.x, -axis.y);
+                        }
+                        entry.Nozzles.Add(nozzle);
+                    }
+                    rcsModules.Add(entry);
+                }
+            }
+        }
+
+        private void CaptureRcs(Vessel vessel)
+        {
+            float now = Time.realtimeSinceStartup;
+            bool publish = now >= nextEffectsPublish;
+            var snapshots = publish ? new List<RcsModuleSnapshot>(rcsModules.Count) : null;
+            bool canFire = !vessel.packed && vessel.ActionGroups[KSPActionGroup.RCS]
+                && !(TimeWarp.WarpMode == TimeWarp.Modes.HIGH && TimeWarp.CurrentRate > 1f);
+            foreach (RcsRenderModule entry in rcsModules)
+            {
+                ModuleRCS rcs = entry.Module;
+                if (entry.Part == null || entry.Part.vessel != vessel || rcs == null) { redrawRequested = true; continue; }
+                bool enabled = canFire && rcs.isEnabled && rcs.moduleIsEnabled && rcs.rcsEnabled && !rcs.isJustForShow;
+                bool layoutValid = rcs.thrusterTransforms != null && rcs.thrusterTransforms.Count == entry.Nozzles.Count;
+                if (!layoutValid) redrawRequested = true;
+                var module = publish ? new RcsModuleSnapshot { PartId = entry.Part.flightID,
+                    ModuleIndex = entry.ModuleIndex, Enabled = enabled } : null;
+                var nozzles = publish ? new List<RcsNozzleSnapshot>() : null;
+                for (int i = 0; i < entry.Nozzles.Count; i++)
+                {
+                    RcsRenderNozzle nozzle = entry.Nozzles[i];
+                    bool sameTransform = layoutValid && nozzle.Transform == rcs.thrusterTransforms[i];
+                    if (!sameTransform) redrawRequested = true;
+                    bool active = sameTransform && nozzle.Transform != null && nozzle.Transform.gameObject.activeInHierarchy;
+                    double force = rcs.thrustForces != null && i < rcs.thrustForces.Length ? rcs.thrustForces[i] : 0;
+                    nozzle.Thrust.Sample(enabled && active, force);
+                    if (nozzle.Thrust.Current > 0) RequestActiveVisualRedraw();
+                    if (!publish) continue;
+                    if (active) module.NozzleCount++;
+                    module.Thrust += nozzle.Thrust.Current;
+                    if (nozzle.Thrust.Current > 0) module.ActiveNozzles++;
+                    double peak = nozzle.Thrust.TakePeak();
+                    if (peak <= 0) continue;
+                    nozzles.Add(new RcsNozzleSnapshot { Index = i, Thrust = nozzle.Thrust.Current, VisualThrust = peak,
+                        Strength = Math.Min(1, peak / Math.Max(RcsThrustWindow.MinimumThrust, EngineOperatingState.Nonnegative(rcs.thrusterPower))),
+                        Projected = nozzle.Projected, X = nozzle.Position.x, Y = nozzle.Position.y,
+                        Dx = nozzle.Direction.x, Dy = nozzle.Direction.y });
+                }
+                if (publish) { module.Nozzles = nozzles.ToArray(); snapshots.Add(module); }
+            }
+            if (!publish) return;
+            nextEffectsPublish = now + .05f;
+            bridge.PublishVesselEffects(new VesselEffectsSnapshot { Sequence = ++effectsSequence,
+                VesselId = vesselId, ImageRevision = revision, Rcs = snapshots.ToArray() });
+        }
+
+        private static bool Finite(Vector2 point)
+        {
+            return !float.IsNaN(point.x) && !float.IsInfinity(point.x)
+                && !float.IsNaN(point.y) && !float.IsInfinity(point.y);
+        }
+
+        private void DrawEnginePlumes(Vessel vessel)
+        {
+            if (!hasProjection || vessel == null || vessel.parts == null) return;
+            if (plumeMaterial == null)
+            {
+                Shader shader = Shader.Find("Hidden/Internal-Colored");
+                if (shader == null) return;
+                plumeMaterial = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
+                plumeMaterial.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                plumeMaterial.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                plumeMaterial.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Off);
+                plumeMaterial.SetInt("_ZWrite", 0);
+                plumeMaterial.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.Always);
+            }
+            GL.PushMatrix();
+            try
+            {
+                GL.LoadPixelMatrix(0, Width, 0, Height);
+                if (!plumeMaterial.SetPass(0)) return;
+                GL.Begin(GL.TRIANGLES);
+                try
+                {
+                    foreach (Part part in vessel.parts)
+                    {
+                        if (part == null || part.Modules == null) continue;
+                        foreach (PartModule module in part.Modules)
+                        {
+                            ModuleEngines engine = module as ModuleEngines;
+                            if (engine == null || !EngineOperatingState.ProducingThrust(engine.isEnabled, engine.finalThrust)
+                                || engine.thrustTransforms == null) continue;
+                            float strength = Mathf.Clamp01((float)(EngineOperatingState.Nonnegative(engine.finalThrust)
+                                / Math.Max(EngineOperatingState.MinimumThrust, EngineOperatingState.Nonnegative(engine.maxThrust))));
+                            for (int i = 0; i < engine.thrustTransforms.Count; i++)
+                            {
+                                Transform nozzle = engine.thrustTransforms[i];
+                                if (nozzle == null || (engine.thrustTransformMultipliers != null
+                                    && i < engine.thrustTransformMultipliers.Count && engine.thrustTransformMultipliers[i] <= 0)) continue;
+                                Vector2 origin = PlumePixel(vessel, nozzle.position);
+                                // KSP applies thrust along -forward; exhaust points along +forward.
+                                Vector2 axis = PlumePixel(vessel, nozzle.position + nozzle.forward) - origin;
+                                if (!Finite(origin) || !Finite(axis)) continue;
+                                float projected = axis.magnitude / Math.Max(.001f, viewer.basicSettings.scaleFact);
+                                float width = 2f + 3f * Mathf.Sqrt(strength);
+                                if (axis.sqrMagnitude < .0001f)
+                                {
+                                    // Looking into the nozzle: a small lit disk, not an invented direction.
+                                    for (int segment = 0; segment < 12; segment++)
+                                    {
+                                        float a = segment * Mathf.PI / 6, b = (segment + 1) * Mathf.PI / 6;
+                                        PlumeTriangle(origin, origin + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * width,
+                                            origin + new Vector2(Mathf.Cos(b), Mathf.Sin(b)) * width, new Color(1f, .7f, .25f, .9f));
+                                    }
+                                    continue;
+                                }
+                                Vector2 direction = axis.normalized;
+                                Vector2 side = new Vector2(-direction.y, direction.x) * width;
+                                float length = (18f + 40f * Mathf.Sqrt(strength)) * Mathf.Clamp01(projected);
+                                Vector2 tip = origin + direction * Math.Max(width, length);
+                                PlumeTriangle(origin - side, origin + side, tip, new Color(1f, .43f, .1f, .8f));
+                                PlumeTriangle(origin - side * .45f, origin + side * .45f,
+                                    origin + (tip - origin) * .65f, new Color(1f, .94f, .7f, .95f));
+                            }
+                        }
+                    }
+                }
+                finally { GL.End(); }
+            }
+            finally { GL.PopMatrix(); }
+        }
+
+        private static void PlumeTriangle(Vector2 a, Vector2 b, Vector2 c, Color color)
+        {
+            GL.Color(color);
+            GL.Vertex3(a.x, a.y, 0);
+            GL.Vertex3(b.x, b.y, 0);
+            GL.Vertex3(c.x, c.y, 0);
+        }
+
         public void Dispose()
         {
+            if (plumeMaterial != null)
+            {
+                UnityEngine.Object.Destroy(plumeMaterial);
+                plumeMaterial = null;
+            }
             if (renderTexture != null)
             {
                 renderTexture.Release();

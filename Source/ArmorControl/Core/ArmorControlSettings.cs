@@ -16,6 +16,9 @@ namespace ArmorOverhaul.ArmorControl.Core
         internal int RegularTelemetryHz = 5;
         internal string AccessToken = string.Empty;
         internal string Language = "en-US";
+        internal double RecoveryBoostbackMaxG = 5;
+        internal double RecoveryEntryMaxG = 5;
+        internal double RecoveryLandingMaxG = 5;
 
         internal static ArmorControlSettings Load(string path, Action<string> warn)
         {
@@ -44,6 +47,9 @@ namespace ArmorOverhaul.ArmorControl.Core
                 settings.Port = ReadInt(node, "port", settings.Port, 1024, 65535, warn);
                 settings.FastTelemetryHz = ReadInt(node, "fastTelemetryHz", settings.FastTelemetryHz, 1, 60, warn);
                 settings.RegularTelemetryHz = ReadInt(node, "regularTelemetryHz", settings.RegularTelemetryHz, 1, 20, warn);
+                settings.RecoveryBoostbackMaxG = ReadMaxG(node, "recoveryBoostbackMaxG", settings.RecoveryBoostbackMaxG, warn);
+                settings.RecoveryEntryMaxG = ReadMaxG(node, "recoveryEntryMaxG", settings.RecoveryEntryMaxG, warn);
+                settings.RecoveryLandingMaxG = ReadMaxG(node, "recoveryLandingMaxG", settings.RecoveryLandingMaxG, warn);
                 string accessToken = node.GetValue("accessToken");
                 string language = node.GetValue("language");
                 if (language == "zh-CN" || language == "en-US") settings.Language = language;
@@ -89,6 +95,9 @@ namespace ArmorOverhaul.ArmorControl.Core
             text.AppendLine("    port = " + Port.ToString(CultureInfo.InvariantCulture));
             text.AppendLine("    fastTelemetryHz = " + FastTelemetryHz.ToString(CultureInfo.InvariantCulture));
             text.AppendLine("    regularTelemetryHz = " + RegularTelemetryHz.ToString(CultureInfo.InvariantCulture));
+            text.AppendLine("    recoveryBoostbackMaxG = " + RecoveryBoostbackMaxG.ToString("R", CultureInfo.InvariantCulture));
+            text.AppendLine("    recoveryEntryMaxG = " + RecoveryEntryMaxG.ToString("R", CultureInfo.InvariantCulture));
+            text.AppendLine("    recoveryLandingMaxG = " + RecoveryLandingMaxG.ToString("R", CultureInfo.InvariantCulture));
             text.AppendLine("    // Empty disables authentication. Only use this mode on a trusted local network.");
             text.AppendLine("    accessToken = " + AccessToken);
             text.AppendLine("    language = " + Language);
@@ -101,6 +110,16 @@ namespace ArmorOverhaul.ArmorControl.Core
                 else File.Move(temporary, path);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+
+        private static double ReadMaxG(ConfigNode node, string name, double fallback, Action<string> warn)
+        {
+            string raw = node.GetValue(name);
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double value)
+                && value > 0 && !double.IsInfinity(value)) return value;
+            warn(name + " must be a positive, finite number in g. Using " + fallback.ToString(CultureInfo.InvariantCulture) + ".");
+            return fallback;
         }
 
         private static int ReadInt(ConfigNode node, string name, int fallback, int minimum, int maximum, Action<string> warn)

@@ -10,6 +10,12 @@ namespace KspRetroLanding
     public sealed partial class KspLanding
     {
         private RetroLandingFlight? embeddedFlight;
+        internal void BindGameWindow(Func<LandingTargetSource?, string> start, Action stop)
+        {
+            NativeStart = start;
+            NativeStop = stop;
+            InitializeToolbar();
+        }
 
         private static LandingSettingsStore OpenEmbeddedSettings()
         {
@@ -92,7 +98,7 @@ namespace KspRetroLanding
             var result = new RetroEngineBaySnapshot
             {
                 Engines = new RetroEngineSnapshot[readings.Count],
-                Center = center, ThrustCenter = forceCenter, Radius = radius, Thrust = totalThrust,
+                Center = center, ThrustCenter = forceCenter, MassCenter = massCenter, Radius = radius, Thrust = totalThrust,
                 Producing = producing, Commanded = commanded
             };
             var points = new List<Vector2>[readings.Count];

@@ -21,11 +21,12 @@ namespace LandingPoc
         }
     }
 
-    internal static class TargetedLandingGuidance
+    internal static partial class TargetedLandingGuidance
     {
         // The initial plan and the end of targeted glide use the same radius.
         internal const double ApproachTolerance = 250;
-        internal const double FullBoostbackAngle = 3;
+        internal const double FullBoostbackAngle = 10;
+        internal const double FineBoostbackAngle = 3;
         internal const double BoostbackCutoffWindow = 2500;
         internal const double BoostbackCutoffDistance = 300;
         internal const double InitialGlideTolerance = 3000;
@@ -54,10 +55,22 @@ namespace LandingPoc
             powered.MissDistance <= BoostbackCutoffWindow &&
             (baseline?.Safe != true || powered.MissDistance < baseline.MissDistance);
 
+        internal static bool CanGuideBoostback(BoostbackApproach route) =>
+            route != null && (route.Safe || route.ReturnOnly && route.Touchdown.HasPoint) &&
+            FootprintAtmosphere.Finite(route.MissDistance);
+
         internal static bool GlideConflictsWithIgnition(Settings settings, double clearance, double waitSeconds,
             double glideAngle, double alignmentAngle, double turnDegreesPerSecond) =>
             !settings.IgnitionAltitudeBlocked(clearance) && glideAngle > Settings.IgnitionToleranceDegrees &&
             waitSeconds <= Math.Max(glideAngle, alignmentAngle) / Math.Max(1, turnDegreesPerSecond) + 2 * settings.SampleSeconds;
+
+        internal static double LocalApproachRadius(double clearance)
+        {
+            if (!(clearance >= 0 && clearance <= 10000)) return 0;
+            if (clearance <= 2000) return 200;
+            if (clearance <= 5000) return 200 + (clearance - 2000) * (500.0 - 200) / 3000;
+            return 500 + (clearance - 5000) * (800.0 - 500) / 5000;
+        }
 
         internal static double GlideTolerance(double altitude, double targetHeight, Settings settings)
         {
@@ -68,19 +81,49 @@ namespace LandingPoc
             return ApproachTolerance + fraction * (InitialGlideTolerance - ApproachTolerance);
         }
 
+        internal static double GlideSideCommand(double aoa, double bank) =>
+            Math.Sin(aoa * AttitudeGuidance.Degree) * Math.Sin(bank * AttitudeGuidance.Degree);
+
+        internal static bool GlideReversesSide(double heldSide, double aoa, double bank)
+        {
+            double side = GlideSideCommand(aoa, bank);
+            return Math.Abs(heldSide) > 1e-6 && Math.Abs(side) > 1e-6 && heldSide * side < 0;
+        }
+
+        internal static bool ReversalImprovesCrossrange(BoostbackApproach reversal, BoostbackApproach retained,
+            double eastSpeed, double northSpeed, double alongSpeed)
+        {
+            if (alongSpeed < 0.02) return true;
+            double original = retained.MissEast * northSpeed - retained.MissNorth * eastSpeed;
+            double revised = reversal.MissEast * northSpeed - reversal.MissNorth * eastSpeed;
+            return Math.Abs(revised) < Math.Abs(original);
+        }
+
         internal static BoostbackStage BoostbackStageFor(BoostbackStage stage, double angle,
-            bool initialEstablished, double remaining, double miss,
-            double precisionAcceleration, Settings settings)
+            bool initialEstablished, double cutoffMiss, Settings settings)
         {
             if (stage == BoostbackStage.Fine) return stage;
-            double fullAngle = Math.Min(FullBoostbackAngle, settings.BoostbackStartAoa);
             if (stage == BoostbackStage.Aligning)
                 return angle <= settings.BoostbackStartAoa ? BoostbackStage.Initial : stage;
-            if (stage == BoostbackStage.Initial && (angle > fullAngle || !initialEstablished)) return stage;
-            double fineImpulse = precisionAcceleration * Math.Max(1, settings.AttitudeResponseSeconds);
-            if (miss <= settings.BoostbackFineDistance || remaining <= fineImpulse)
-                return BoostbackStage.Fine;
-            return BoostbackStage.Full;
+            var next = cutoffMiss >= 0 && cutoffMiss <= settings.BoostbackFineDistance
+                ? BoostbackStage.Fine : BoostbackStage.Full;
+            if (stage == BoostbackStage.Initial && (!initialEstablished || angle > BoostbackIgnitionAngle(next, settings)))
+                return stage;
+            return next;
+        }
+
+        internal static double BoostbackIgnitionAngle(BoostbackStage stage, Settings settings) =>
+            stage == BoostbackStage.Full ? Math.Min(FullBoostbackAngle, settings.BoostbackStartAoa) :
+            stage == BoostbackStage.Fine ? Math.Min(FineBoostbackAngle, settings.BoostbackStartAoa) : settings.BoostbackStartAoa;
+
+        internal static bool ReleaseTouchdownAttitude(int supports, double speedSquared, double upright) =>
+            supports >= 3 && speedSquared < 0.25 && upright >= Math.Cos(12 * AttitudeGuidance.Degree);
+
+        internal static bool IsLandingSettled(bool landed, bool splashed, int supports, double speedSquared,
+            double angularSpeedSquared, double upright)
+        {
+            return !splashed && (landed || supports >= 3) && speedSquared < 0.25 && angularSpeedSquared < 0.0025 &&
+                upright >= Math.Cos(30 * AttitudeGuidance.Degree);
         }
 
         internal static long BoostbackMask(BoostbackStage stage, long precision, long full) =>
@@ -101,10 +144,12 @@ namespace LandingPoc
             double forecastUt, ref BoostbackCutoffTrend trend)
         {
             if (planned > 0 && delivered > planned * BoostbackImpulseLimit) return "impulse_limit";
-            if (cutoffForecast?.Safe != true || !FootprintAtmosphere.Finite(cutoffForecast.MissDistance) ||
-                !FootprintAtmosphere.Finite(forecastUt)) return null;
+            if (!CanGuideBoostback(cutoffForecast) || !FootprintAtmosphere.Finite(forecastUt)) return null;
             if (IsBoostbackCutoffTarget(cutoffForecast)) return "predicted_target";
-            return trend.Observe(forecastUt, cutoffForecast.MissDistance) ? "predicted_distance_increasing" : null;
+            if (cutoffForecast.ReturnOnly && cutoffForecast.MissDistance <= BoostbackCutoffDistance)
+                return "return_predicted_target";
+            if (!trend.Observe(forecastUt, cutoffForecast.MissDistance)) return null;
+            return cutoffForecast.ReturnOnly ? "return_predicted_distance_increasing" : "predicted_distance_increasing";
         }
 
         internal static bool IsBoostbackCutoffTarget(BoostbackApproach forecast) =>
@@ -116,17 +161,5 @@ namespace LandingPoc
         internal static double AddImpulse(double delivered, double projectedThrust, double mass, double dt) =>
             delivered + (mass > 0 && dt > 0 ? projectedThrust * dt / mass : 0);
 
-        internal static AttitudeVector TargetVelocity(AttitudeVector offset, AttitudeVector velocity,
-            double time, double lateralAcceleration, double contactTolerance, out bool capture)
-        {
-            // A short correction has to finish with zero lateral speed.
-            // Allow an initially moving craft to use its natural decel path.
-            AttitudeVector error = offset - velocity * (time / 2);
-            double correction = lateralAcceleration * time * time / 4;
-            capture = error.Length <= correction + contactTolerance;
-            if (!capture || time <= 0.5 || offset.Length <= contactTolerance) return default;
-            double speed = Math.Min(2 * offset.Length / time, lateralAcceleration * time / 2);
-            return offset.Unit * speed;
-        }
     }
 }

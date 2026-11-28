@@ -67,7 +67,10 @@ namespace KspRetroLanding
         private string lastYoloInhibit;
         private string lastYoloState;
         private Vector3d horizontal = Vector3d.zero;
-        private Rect window = new Rect(260, 100, 300, 145);
+        private Rect window = new Rect(260, 100, LandingPanelLayout.PreferredWidth, LandingPanelLayout.PreferredHeight);
+        private LandingPanelLayout panelLayout;
+        private GUISkin panelSkin;
+        private GUIStyle panelLabel;
         private string capText = "4", boostbackCapText, entryCapText, boostbackStartAoaText, boostbackFineKmText;
         private Vector2 settingsScroll;
         internal Func<LandingTargetSource?, string> NativeStart;
@@ -80,6 +83,16 @@ namespace KspRetroLanding
         private double rollDegrees;
         private double pitchTrim, yawTrim, lastTrimAoa = double.NaN;
         private RetrogradeAxisControl retrogradePitch, retrogradeYaw;
+        private GlideRateController glideRates;
+        private double glideModelPressure;
+        private bool glideModelRcs, glideModelGear;
+        private double glideControlUt, glideRollPositiveTorque, glideRollNegativeTorque;
+        private double glideMeasuredPitchRate;
+        private double glideAppliedPitchInput;
+        private long glideControlUpdates;
+        private ManualAttitudeAxis manualPitch, manualRoll, manualYaw;
+        private Vector3 pilotAttitude, resolvedAttitude;
+        private double pilotControlUt = double.NaN;
         private Vector3d previousRetrogradeAim;
         private double previousRetrogradeTime;
         private bool previousRetrogradeRcs;
@@ -142,10 +155,10 @@ namespace KspRetroLanding
             vesselNorthOffsetText = cfg.VesselTargetNorthOffset.ToString("R", Invariant);
         }
 
-        private static void DrawAoaBound(string label, ref string text, ref double bound)
+        private void DrawAoaBound(string label, ref string text, ref double bound)
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(135));
+            BeginSettingRow();
+            DrawSettingLabel(label, 135);
             string previous = text;
             text = GUILayout.TextField(text, 8, GUILayout.Width(55));
             if (text != previous)
@@ -154,30 +167,41 @@ namespace KspRetroLanding
                 else if (double.TryParse(text, NumberStyles.Float, Invariant, out double value) && value >= -90 && value <= 90)
                     bound = value;
             }
-            GUILayout.Label(double.IsNaN(bound) ? "Default coast AoA" : bound.ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
+            GUILayout.Label(double.IsNaN(bound) ? "Default coast AoA" : bound.ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
         }
 
-        private static void DrawVesselOffset(string label, ref string text, ref double offset)
+        private void DrawVesselOffset(string label, ref string text, ref double offset)
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(135));
+            BeginSettingRow();
+            DrawSettingLabel(label, 135);
             string previous = text;
             text = GUILayout.TextField(text, 14, GUILayout.Width(70));
             if (text != previous && double.TryParse(text, NumberStyles.Float, Invariant, out double value) &&
                 FootprintAtmosphere.Finite(value))
                 offset = value;
-            GUILayout.Label("Active " + offset.ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
+            GUILayout.Label("Active " + offset.ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
         }
 
         private void OnGUI()
         {
             if (toolbarOpen && !uiHidden && FlightGlobals.ready && FlightGlobals.ActiveVessel != null)
             {
+                var skin = GUI.skin;
+                if (panelSkin != skin)
+                {
+                    panelSkin = skin;
+                    panelLabel = new GUIStyle(skin.label) { wordWrap = true };
+                }
+                panelLayout = new LandingPanelLayout(Screen.width, Screen.height,
+                    skin.window.padding.horizontal, skin.verticalScrollbar.fixedWidth + skin.verticalScrollbar.margin.horizontal);
+                window.width = panelLayout.Width;
+                window.height = panelLayout.Height;
                 window.x = Mathf.Clamp(window.x, 0, Mathf.Max(0, Screen.width - window.width));
                 window.y = Mathf.Clamp(window.y, 0, Mathf.Max(0, Screen.height - window.height));
-                window = GUILayout.Window(GetInstanceID(), window, DrawWindow, "Retro Landing");
+                window = GUILayout.Window(GetInstanceID(), window, DrawWindow, "Retro Landing",
+                    GUILayout.Width(panelLayout.Width), GUILayout.Height(panelLayout.Height));
             }
         }
 
@@ -198,12 +222,16 @@ namespace KspRetroLanding
                 if (NativeStop != null) NativeStop();
                 else Disengage();
             }
-            GUILayout.Label(state);
-            settingsScroll = GUILayout.BeginScrollView(settingsScroll, GUILayout.MaxHeight(Mathf.Max(120, Screen.height - 180)));
+            GUILayout.Label(state, panelLabel);
+            settingsScroll = GUILayout.BeginScrollView(new Vector2(0, settingsScroll.y), false, false,
+                GUIStyle.none, GUI.skin.verticalScrollbar, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
+            GUILayout.BeginVertical(GUILayout.Width(panelLayout.ContentWidth), GUILayout.ExpandWidth(false));
             Vessel active = FlightGlobals.ActiveVessel;
+            DrawLastLanding(active);
             if (active != null && active.loaded && active.ReferenceTransform != null)
-                engineBay.Draw(active, IsIdle ? null : engines, IsIdle ? 0 : Math.Max(0, lastMask));
+                engineBay.Draw(active, IsIdle ? null : engines, IsIdle ? 0 : Math.Max(0, lastMask), panelLayout, panelLabel);
             DrawSettings();
+            GUILayout.EndVertical();
             GUILayout.EndScrollView();
             GUI.DragWindow();
         }
@@ -223,16 +251,34 @@ namespace KspRetroLanding
         private void HideUI() { uiHidden = true; }
         private void ShowUI() { uiHidden = false; }
 
-        private static void DrawPositiveSetting(string label, ref string text, ref double value, double maximum, double scale = 1)
+        private void BeginSettingRow()
         {
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(150));
+            if (panelLayout.StackSettings) GUILayout.BeginVertical();
+            else GUILayout.BeginHorizontal();
+        }
+
+        private void EndSettingRow()
+        {
+            if (panelLayout.StackSettings) GUILayout.EndVertical();
+            else GUILayout.EndHorizontal();
+        }
+
+        private void DrawSettingLabel(string label, float width)
+        {
+            if (panelLayout.StackSettings) GUILayout.Label(label, panelLabel);
+            else GUILayout.Label(label, panelLabel, GUILayout.Width(width));
+        }
+
+        private void DrawPositiveSetting(string label, ref string text, ref double value, double maximum, double scale = 1)
+        {
+            BeginSettingRow();
+            DrawSettingLabel(label, 150);
             string previous = text;
             text = GUILayout.TextField(text, 12, GUILayout.Width(65));
             if (text != previous && double.TryParse(text, NumberStyles.Float, Invariant, out double edited) &&
                 edited > 0 && edited <= maximum) value = edited * scale;
-            GUILayout.Label((value / scale).ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
+            GUILayout.Label((value / scale).ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
         }
 
         private void DrawSettings()
@@ -244,42 +290,42 @@ namespace KspRetroLanding
             DrawPositiveSetting("Boostback start angle (deg)", ref boostbackStartAoaText, ref cfg.BoostbackStartAoa, 180);
             DrawPositiveSetting("Boostback fine range (km)", ref boostbackFineKmText, ref cfg.BoostbackFineDistance,
                 double.MaxValue / 1000, 1000);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Final reserve (s)", GUILayout.Width(100));
+            BeginSettingRow();
+            DrawSettingLabel("Final reserve (s)", 100);
             string previous = finalReserveText;
             finalReserveText = GUILayout.TextField(finalReserveText, 7, GUILayout.Width(45));
             double reserve;
             if (finalReserveText != previous && double.TryParse(finalReserveText, NumberStyles.Float, Invariant, out reserve) &&
                 reserve > 0 && !double.IsInfinity(reserve))
                 cfg.PrecisionSeconds = reserve;
-            GUILayout.Label("Active " + cfg.PrecisionSeconds.ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Roll (deg)", GUILayout.Width(100));
+            GUILayout.Label("Active " + cfg.PrecisionSeconds.ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
+            BeginSettingRow();
+            DrawSettingLabel("Roll (deg)", 100);
             previous = rollText;
             rollText = GUILayout.TextField(rollText, 8, GUILayout.Width(55));
             double roll;
             if (rollText != previous && double.TryParse(rollText, NumberStyles.Float, Invariant, out roll) &&
                 !double.IsNaN(roll) && !double.IsInfinity(roll))
                 rollDegrees = AttitudeGuidance.WrapDegrees(roll);
-            GUILayout.Label("Active " + rollDegrees.ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Default coast AoA (deg)", GUILayout.Width(135));
+            GUILayout.Label("Active " + rollDegrees.ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
+            BeginSettingRow();
+            DrawSettingLabel("Default coast AoA (deg)", 135);
             previous = coastPitchAoaText;
             coastPitchAoaText = GUILayout.TextField(coastPitchAoaText, 8, GUILayout.Width(55));
             double pitchAoa;
             if (coastPitchAoaText != previous && double.TryParse(coastPitchAoaText, NumberStyles.Float, Invariant, out pitchAoa) &&
                 pitchAoa >= -90 && pitchAoa <= 90)
                 cfg.CoastPitchAoaDegrees = pitchAoa;
-            GUILayout.Label("Active " + cfg.CoastPitchAoaDegrees.ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
+            GUILayout.Label("Active " + cfg.CoastPitchAoaDegrees.ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
             DrawAoaBound("Min coast AoA (deg)", ref coastPitchMinText, ref cfg.CoastPitchAoaMinimum);
             DrawAoaBound("Max coast AoA (deg)", ref coastPitchMaxText, ref cfg.CoastPitchAoaMaximum);
             if (cfg.MinimumCoastPitch > cfg.CoastPitchAoaDegrees || cfg.CoastPitchAoaDegrees > cfg.MaximumCoastPitch)
-                GUILayout.Label("Default coast AoA must be inside the configured bounds.");
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Max ignition AGL (km)", GUILayout.Width(135));
+                GUILayout.Label("Default coast AoA must be inside the configured bounds.", panelLabel);
+            BeginSettingRow();
+            DrawSettingLabel("Max ignition AGL (km)", 135);
             previous = ignitionAltitudeText;
             ignitionAltitudeText = GUILayout.TextField(ignitionAltitudeText, 8, GUILayout.Width(55));
             double altitudeKm;
@@ -287,34 +333,34 @@ namespace KspRetroLanding
                 altitudeKm >= 0 && altitudeKm <= double.MaxValue / 1000)
                 cfg.MaxIgnitionAltitude = altitudeKm * 1000;
             GUILayout.Label(cfg.MaxIgnitionAltitude > 0
-                ? "Active " + (cfg.MaxIgnitionAltitude / 1000).ToString("0.##", Invariant) : "Off");
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Entry burn ASL (km)", GUILayout.Width(135));
+                ? "Active " + (cfg.MaxIgnitionAltitude / 1000).ToString("0.##", Invariant) : "Off", panelLabel);
+            EndSettingRow();
+            BeginSettingRow();
+            DrawSettingLabel("Entry burn ASL (km)", 135);
             previous = entryAltitudeText;
             entryAltitudeText = GUILayout.TextField(entryAltitudeText, 8, GUILayout.Width(55));
             double entryKm;
             if (entryAltitudeText != previous && double.TryParse(entryAltitudeText, NumberStyles.Float, Invariant, out entryKm) &&
                 entryKm > 0 && entryKm <= double.MaxValue / 1000)
                 cfg.EntryBurnAltitude = entryKm * 1000;
-            GUILayout.Label("Active " + (cfg.EntryBurnAltitude / 1000).ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Entry speed (m/s)", GUILayout.Width(135));
+            GUILayout.Label("Active " + (cfg.EntryBurnAltitude / 1000).ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
+            BeginSettingRow();
+            DrawSettingLabel("Entry speed (m/s)", 135);
             previous = entrySpeedText;
             entrySpeedText = GUILayout.TextField(entrySpeedText, 8, GUILayout.Width(55));
             double entrySpeed;
             if (entrySpeedText != previous && double.TryParse(entrySpeedText, NumberStyles.Float, Invariant, out entrySpeed) &&
                 entrySpeed > 0 && !double.IsInfinity(entrySpeed))
                 cfg.EntryBurnSpeed = entrySpeed;
-            GUILayout.Label("Active " + cfg.EntryBurnSpeed.ToString("0.##", Invariant));
-            GUILayout.EndHorizontal();
+            GUILayout.Label("Active " + cfg.EntryBurnSpeed.ToString("0.##", Invariant), panelLabel);
+            EndSettingRow();
             DrawVesselOffset("Vessel east offset (m)", ref vesselEastOffsetText, ref cfg.VesselTargetEastOffset);
             DrawVesselOffset("Vessel north offset (m)", ref vesselNorthOffsetText, ref cfg.VesselTargetNorthOffset);
             cfg.OptimizeFuel = GUILayout.Toggle(cfg.OptimizeFuel, "Optimize fuel");
             cfg.OptimizeRecoveryTrajectory = GUILayout.Toggle(cfg.OptimizeRecoveryTrajectory, "Optimize recovery trajectory");
             var current = new LandingTuning(cfg, rollDegrees);
-            GUILayout.BeginHorizontal();
+            BeginSettingRow();
             if (GUILayout.Button("Reset to defaults"))
             {
                 settingsStore.Reset().Apply(cfg, out rollDegrees);
@@ -324,7 +370,7 @@ namespace KspRetroLanding
                 settingsStore.SaveDefaults(current);
             else if (!current.Equals(before))
                 settingsStore.SaveCurrent(current);
-            GUILayout.EndHorizontal();
+            EndSettingRow();
         }
 
         private void StartMode(Mode requested, bool fromWindow = false)
@@ -415,6 +461,10 @@ namespace KspRetroLanding
             ResetFinalGimbals();
             pitchTrim = yawTrim = 0;
             ResetRetrogradeControl();
+            glideControlUt = 0;
+            glideControlUpdates = 0;
+            ResetManualAttitude();
+            yawCommand = yawWritten = default;
             horizontal = Vector3d.zero;
             previousSampleTime = double.NaN;
             farCoast = new FarCoastPrediction();
@@ -545,6 +595,7 @@ namespace KspRetroLanding
                     suspendedForWarp = false;
                     Debug.Log("[RetroLanding] Resumed from on-rails warp.");
                 }
+                if (landingApproach?.Work != null) PollLandingApproach(Planetarium.GetUniversalTime());
                 if (settleDeadline > 0) SettleOnLegs();
                 else Step();
             }
@@ -564,6 +615,7 @@ namespace KspRetroLanding
         {
             if (suspendedForWarp) return;
             suspendedForWarp = true;
+            ResetManualAttitude();
             PauseTargeted();
             ResetFootprint();
             controller?.CancelCatalogSearch();
@@ -603,21 +655,24 @@ namespace KspRetroLanding
             bool ignitionBlocked = cfg.IgnitionAltitudeBlocked(ground.Clearance);
             cfg.Gravity = vessel.mainBody.gravParameter / (vessel.CoMD - vessel.mainBody.position).sqrMagnitude;
             Vector3d terrainVelocity = TerrainAvoidanceVelocity(now, up, ground, lateral, vz);
-            Vector3d lateralError = lateral - terrainVelocity - TargetedVelocity(up, lateral, ground, vz);
+            if (hasLandingSite && targeted != null && !targeted.StandardFallback && lastPhase == Phase.Final)
+                FallBackTargeted(targeted, "Using a safer touchdown surface. Switching to standard landing.");
+            Vector3d lateralError = lateral - terrainVelocity;
             if (lateralError.sqrMagnitude > 0.0001) horizontal = lateralError.normalized;
             Vector3d crossTrack = Vector3d.Cross(up, horizontal).normalized;
             cfg.SampleSeconds = Time.fixedDeltaTime;
             AttitudeVector localUp = AttitudeCoordinates(up), north = LocalNorth(up);
             AttitudeVector surfaceRetrograde = attitude.SurfaceRetrograde(AttitudeCoordinates(velocity), AttitudeCoordinates(frame.up));
             double coastPitchAoa = cfg.CoastPitchAoaAt(ground.SeaLevelHeight);
-            bool bankedCoast = TryTargetedGlideAttitude(ground.SeaLevelHeight, ignitionBlocked, surfaceRetrograde, localUp, north,
-                ref coastPitchAoa, out Vector3d bankedPointing, out AttitudeVector bankedForward);
+            bool directCoast = TryTargetedGlideAttitude(ground.SeaLevelHeight, ignitionBlocked, surfaceRetrograde, localUp, north,
+                ref coastPitchAoa, out Vector3d directPointing);
+            TargetedRecovery directRecovery = directCoast ? targeted : null;
             if (coastPitchAoa != lastTrimAoa)
             {
                 pitchTrim = yawTrim = 0;
                 lastTrimAoa = coastPitchAoa;
             }
-            Vector3d coastPointing = bankedCoast ? bankedPointing :
+            Vector3d coastPointing = directCoast ? directPointing :
                 WorldDirection(AttitudeGuidance.CoastPointing(surfaceRetrograde, localUp, north, coastPitchAoa));
             Vector3d braking = WorldDirection(surfaceRetrograde);
             double tilt = Vector3.Angle(frame.up, (Vector3)braking);
@@ -757,13 +812,18 @@ namespace KspRetroLanding
             }
             bool unpoweredCoast = trackingCoast && actualThrust < 1 &&
                 flight.Running == 0 && flight.Starting == 0;
-            if (unpoweredCoast)
-            {
-                SampleGlideAeroGrid(flight, velocity, up);
-                farCoast.Update(vessel, frame, coastPointing, now, ground.SeaLevelHeight, velocity, horizontal, up, cfg, ref flight);
-            }
+            // Give mandatory targeted samples first use of the existing FAR budget.
             bool boostback = ReadTargetedCommand(flight, now, elapsed, up, velocity, thrustVector,
                 out Command command, out Vector3d boostbackPointing);
+            directCoast = directRecovery != null && targeted == directRecovery && !directRecovery.StandardFallback;
+            if (unpoweredCoast && !boostback)
+            {
+                if (directCoast && vz < 0)
+                    CaptureDirectGlideAero(directRecovery, flight, up, velocity, Time.realtimeSinceStartup);
+                SampleGlideAeroGrid(flight, velocity, up);
+                Vector3d forecastAim = directCoast && !ignitionBlocked ? DirectGlideAim(coastPointing, targeted) : coastPointing;
+                farCoast.Update(vessel, frame, forecastAim, now, ground.SeaLevelHeight, velocity, horizontal, up, cfg, ref flight);
+            }
             if (!boostback)
             {
                 controller.EntryTiltDegrees = TargetedEntryTilt;
@@ -789,9 +849,22 @@ namespace KspRetroLanding
                 thrustSide = Math.Max(-thrustUp * tangent, Math.Min(0, thrustSide));
                 requested = thrustSide * horizontal + thrustUp * up;
             }
+            requested = CorrectPoweredWaypoint(command, flight, requested, up, timeToContact, now, out double waypointAcceleration);
             Vector3d landingPointing = requested.sqrMagnitude > 1e-8 ? requested.normalized : up;
             bool alignForLanding = false;
-            if (command.PrepareLandingAttitude && !ignitionBlocked && targeted?.Leg == TargetedLeg.Recovery)
+            if (directCoast && command.Phase == Phase.Coast && !ignitionBlocked && !targeted.StandardFallback)
+            {
+                if (command.PrepareLandingAttitude && FootprintAtmosphere.Finite(command.PlannedIgnitionWait))
+                {
+                    double angle = Math.Max(Vector3d.Angle(coastPointing, landingPointing),
+                        Vector3d.Angle(frame.up, landingPointing));
+                    targeted.GlideHandoffWeight = Math.Min(targeted.GlideHandoffWeight,
+                        GlideOffsets.HoldWeight(command.PlannedIgnitionWait, angle / 20));
+                    targeted.GlideIgnitionAim = landingPointing;
+                }
+                coastPointing = DirectGlideAim(coastPointing, targeted);
+            }
+            else if (command.PrepareLandingAttitude && !ignitionBlocked && targeted?.Leg == TargetedLeg.Recovery)
             {
                 alignForLanding = targeted.StandardFallback || TargetedLandingGuidance.GlideConflictsWithIgnition(
                     cfg, flight.Height, command.PlannedIgnitionWait, Vector3d.Angle(coastPointing, landingPointing),
@@ -835,8 +908,8 @@ namespace KspRetroLanding
             else
                 ResetFinalGimbals();
             AttitudeVector aim = AttitudeCoordinates(pointing);
-            bool pitchOnly = bankedCoast && command.Phase == Phase.Coast && !alignForLanding;
-            AttitudeVector rollForward = pitchOnly ? bankedForward : attitude.RollForward(aim, localUp, north, rollDegrees, cfg.SampleSeconds);
+            bool glideAttitude = directCoast && command.Phase == Phase.Coast && !targeted.StandardFallback;
+            AttitudeVector rollForward = attitude.RollForward(aim, localUp, north, rollDegrees, cfg.SampleSeconds);
             // KSP's pilot-facing dorsal axis is minus the reference transform's forward axis.
             double rollError = AttitudeGuidance.RollError(AttitudeCoordinates(frame.up), AttitudeCoordinates(-frame.forward), aim, rollForward);
             double targetProjection = Vector3d.Dot(pointing, up);
@@ -868,11 +941,12 @@ namespace KspRetroLanding
             }
             double bodyPitchAoa = velocity.magnitude >= AttitudeGuidance.RetrogradeMinimumSpeed
                 ? AttitudeGuidance.PitchAoa(surfaceRetrograde, AttitudeCoordinates(frame.up), localUp, north) : double.NaN;
-            double targetCoastAoa = alignForLanding
+            double targetCoastAoa = alignForLanding || glideAttitude
                 ? AttitudeGuidance.PitchAoa(surfaceRetrograde, aim, localUp, north) : coastPitchAoa;
             CaptureEmbeddedFlight(command, flight, bodyPitchAoa, targetCoastAoa, lateral.magnitude);
             WriteTrace(now, flight, command, error, actualThrust, supports, upright, ground, targetProjection, lateral.magnitude,
                 unpoweredCoast, enginesFiring, velocity, pointing, rollError, bodyPitchAoa, targetCoastAoa,
+                glideAttitude ? AttitudeGuidance.DirectGlideAngles(surfaceRetrograde, aim, localUp, north).Yaw : double.NaN,
                 rootBody == null ? 0 : Vector3.Dot(rootBody.angularVelocity, frame.up));
             state = string.Format(Invariant, "{0} {1} | {2:0} m | Vz {3:0.0} m/s\n{4}",
                 mode, command.Phase, flight.Height, vz, command.Reason);
@@ -888,7 +962,7 @@ namespace KspRetroLanding
                 state += string.Format(Invariant, "\nSurface speed {0:0} m/s | Target {1:0} m/s", flight.SurfaceSpeed, cfg.EntryBurnSpeed);
             if (mode == Mode.Control && command.Phase != Phase.Landed)
                 Execute(now, command, flight, pointing, rollError, startError, upright, targetProjection, actualThrust,
-                    mainStartAcceleration, finalSteering, finalDemand, finalAimRate, finalSettledAim, pitchOnly);
+                    mainStartAcceleration, waypointAcceleration, finalSteering, finalDemand, finalAimRate, finalSettledAim, glideAttitude);
             if (traceFinal)
                 WriteFinalDiagnostics(now, flight, command, ground, supports, velocity, thrustVector,
                     rawPointing, pointing, WorldDirection(rollForward), rollError, finalSteering, finalDemand, finalAimRate);
@@ -949,7 +1023,8 @@ namespace KspRetroLanding
 
         private void BeginTouchdown(double now)
         {
-            if (vessel.Splashed || supportWheels.Count < 3)
+            RecordTouchdown(now);
+            if (vessel.Splashed || supportWheels.Count == 0)
             {
                 StopMode("Contact confirmed. Throttle released.", true);
                 return;
@@ -972,17 +1047,41 @@ namespace KspRetroLanding
         {
             double now = Planetarium.GetUniversalTime();
             Vector3 up = (Vector3)(vessel.CoMD - vessel.mainBody.position).normalized;
-            rotationInput = TrackAttitude(up, 0, 0, true);
-            int supported = supportWheels.FindAll(w => w != null && w.isGrounded).Count;
+            if (vessel.Splashed)
+            {
+                SetLandingOutcome("splash", now);
+                StopMode("Water contact confirmed. Throttle released.", true);
+                return;
+            }
+            int supported = 0;
+            foreach (ModuleWheelBase wheel in supportWheels)
+                if (wheel != null && wheel.isGrounded) supported++;
             Rigidbody root = vessel.rootPart.rb;
-            bool settled = supported >= 3 && vessel.srf_velocity.sqrMagnitude < 0.25 &&
-                root != null && root.angularVelocity.sqrMagnitude < 0.0025f;
+            double speedSquared = vessel.srf_velocity.sqrMagnitude;
+            double upright = Vector3.Dot(frame.up, up);
+            // Let firmly planted legs absorb the remaining motion. Keep active
+            // attitude assistance while a leg is still seeking the surface.
+            rotationInput = TargetedLandingGuidance.ReleaseTouchdownAttitude(supported, speedSquared, upright)
+                ? Vector3.zero : TrackAttitude(up, 0, 0, true, now: now);
+            bool settled = TargetedLandingGuidance.IsLandingSettled(vessel.Landed, vessel.Splashed, supported,
+                speedSquared, root == null ? double.PositiveInfinity : root.angularVelocity.sqrMagnitude, upright);
+            if (now >= nextSettlingLog)
+            {
+                nextSettlingLog = now + 0.1;
+                WriteLandingOutcome("settling", now);
+            }
             if (!settled) supportedSince = double.NaN;
             else if (double.IsNaN(supportedSince)) supportedSince = now;
             if (now - supportedSince >= 2)
+            {
+                SetLandingOutcome("stable", now);
                 StopMode("Landing stable. Throttle released.", true);
+            }
             else if (now >= settleDeadline)
+            {
+                SetLandingOutcome("unsettled", now);
                 StopMode("Touchdown detected, but the vessel did not settle.", true);
+            }
         }
 
         private GroundReading ReadGround(Vector3d up, Vector3d lateral, double verticalSpeed)
@@ -1190,7 +1289,8 @@ namespace KspRetroLanding
 
         private void Execute(double now, Command command, Flight flight, Vector3d pointing, double rollError, double alignment,
                              double upright, double targetProjection, double actualThrust, double mainStartAcceleration,
-                             bool finalSteering, double finalDemand, Vector3 finalAimRate, Vector3 finalSettledAim, bool pitchOnly)
+                             double waypointAcceleration, bool finalSteering, double finalDemand, Vector3 finalAimRate,
+                             Vector3 finalSettledAim, bool glideAttitude)
         {
             if (vessel.ActionGroups[KSPActionGroup.SAS]) vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, false);
             double angularBraking = 0;
@@ -1207,8 +1307,7 @@ namespace KspRetroLanding
                 (entryBurn || (command.Phase == Phase.Coast && flight.SeaLevelAltitude >= cfg.EntryBurnAltitude));
             Phase steeringPhase = command.Phase == Phase.Final && !finalSteering ? Phase.Landed : command.Phase;
             rotationInput = TrackAttitude((Vector3)pointing, rollError, angularBraking, coasting, steeringPhase,
-                finalDemand, trackEntryRetrograde, now, finalAimRate, finalSettledAim);
-            if (pitchOnly) rotationInput.z = 0;
+                finalDemand, trackEntryRetrograde, now, finalAimRate, finalSettledAim, glideAttitude);
             if (command.DeployGear) vessel.ActionGroups.SetGroup(KSPActionGroup.Gear, true);
             double ignitionAngle = command.Phase == Phase.Boostback ? command.BoostbackIgnitionAngle :
                 Settings.IgnitionToleranceDegrees;
@@ -1246,7 +1345,9 @@ namespace KspRetroLanding
                 if (ready && !e.Burning && !e.Issued && e.CanStart())
                 {
                     e.Activate(now);
-                    if (command.Phase == Phase.Boostback && e.Issued) RecordBoostbackActivation(now, alignment);
+                    if (e.Issued && command.Phase == Phase.Boostback) RecordBoostbackActivation(now, alignment);
+                    else if (e.Issued && (command.Phase == Phase.Main || command.Phase == Phase.Final || command.Phase == Phase.Yolo))
+                        RecordLandingIgnition(now, flight);
                 }
                 // The alignment and ullage gates apply to new starts. An
                 // already armed RF engine consumes a relight if throttle drops to zero.
@@ -1260,7 +1361,8 @@ namespace KspRetroLanding
                 return;
             }
             double mass = flight.Mass;
-            double thrust = mass * Math.Max(Controller.Norm(command.X, command.Up), mainStartAcceleration);
+            double requestedAcceleration = waypointAcceleration > 0 ? waypointAcceleration : Controller.Norm(command.X, command.Up);
+            double thrust = mass * Math.Max(requestedAcceleration, mainStartAcceleration);
             if (command.Emergency && command.VerticalOnly)
                 thrust = high;
             else if (command.UsesTerminalGuidance)
@@ -1287,13 +1389,14 @@ namespace KspRetroLanding
         private Vector3 TrackAttitude(Vector3 direction, double rollError, double angularBraking, bool coasting,
                                       Phase phase = Phase.Landed, double finalDemand = 0,
                                       bool trackEntryRetrograde = false, double now = 0, Vector3 finalAimRate = default,
-                                      Vector3 finalSettledAim = default)
+                                      Vector3 finalSettledAim = default, bool glideAttitude = false)
         {
             AttitudeVector swing = AttitudeGuidance.PointingError(AttitudeCoordinates(frame.up),
                 AttitudeCoordinates(direction), AttitudeCoordinates(-frame.forward));
             Vector3 error = frame.InverseTransformDirection((Vector3)WorldDirection(swing));
             Rigidbody body = vessel.rootPart.rb;
             Vector3 rate = body == null ? Vector3.zero : frame.InverseTransformDirection(body.angularVelocity);
+            double yawAssist = glideAttitude ? AttitudeGuidance.GlideYawAssist(error.z, rate.z) : 1;
             Vector3 positive = Vector3.zero, negative = Vector3.zero;
             bool rcs = RcsEnabled;
             foreach (PartModule module in torqueModules)
@@ -1311,6 +1414,9 @@ namespace KspRetroLanding
                 negative += availableNegative;
             }
             Vector3 inertia = vessel.MOI;
+            if (glideAttitude && coasting && body != null)
+                return TrackGlideAttitude(error, rollError, rate, positive, negative, inertia, now);
+            glideControlUt = 0;
             Vector3 desiredAcceleration;
             if (phase != Phase.Coast || trackEntryRetrograde) pitchTrim = yawTrim = 0;
             if (trackEntryRetrograde)
@@ -1330,10 +1436,15 @@ namespace KspRetroLanding
                     ? AttitudeGuidance.TrimCoastAxis(error.x, rate.x, pitchAuthority, cfg.SampleSeconds, ref pitchTrim)
                     : AttitudeGuidance.DampAxis(error.x, rate.x, pitchAuthority, maxRate, aimRate.x,
                         phase == Phase.Final ? (double?)settledError.x : null);
-                double yaw = phase == Phase.Coast
-                    ? AttitudeGuidance.TrimCoastAxis(error.z, rate.z, yawAuthority, cfg.SampleSeconds, ref yawTrim)
-                    : AttitudeGuidance.DampAxis(error.z, rate.z, yawAuthority, maxRate, aimRate.z,
+                double yaw = 0;
+                if (yawAssist == 0) yawTrim = 0;
+                else if (phase == Phase.Coast)
+                    yaw = AttitudeGuidance.TrimCoastAxis(error.z, rate.z, yawAuthority, cfg.SampleSeconds, ref yawTrim);
+                else
+                    yaw = AttitudeGuidance.DampAxis(error.z, rate.z, yawAuthority, maxRate, aimRate.z,
                         phase == Phase.Final ? (double?)settledError.z : null);
+                if (manualPitch.IsOverridden) pitchTrim = 0;
+                if (manualYaw.IsOverridden) yawTrim = 0;
                 desiredAcceleration = new Vector3((float)pitch, 0, (float)yaw);
             }
             else
@@ -1345,7 +1456,12 @@ namespace KspRetroLanding
             }
             // Roll around the thrust line, and give nose acquisition priority
             // if the vessel is still far from the requested direction.
-            double rollWeight = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(20, 65, error.magnitude * Mathf.Rad2Deg));
+            bool boostback = phase == Phase.Boostback;
+            bool prioritizePointing = glideAttitude || boostback;
+            double rollWeight = boostback
+                ? AttitudeGuidance.RollPointingWeight(error.magnitude, TargetedLandingGuidance.FullBoostbackAngle)
+                : glideAttitude ? AttitudeGuidance.RollPointingWeight(error.magnitude) :
+                1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(20, 65, error.magnitude * Mathf.Rad2Deg));
             if (phase == Phase.Final)
             {
                 // A lightly damped roll can consume vector-control authority
@@ -1393,8 +1509,54 @@ namespace KspRetroLanding
             }
             else if (previousRetrogradeAim.sqrMagnitude != 0)
                 ResetRetrogradeControl();
+            input.z *= (float)yawAssist;
+            if (prioritizePointing) input.y = (float)AttitudeGuidance.LimitRollForPointing(input.x, input.y, input.z);
+            if (trace != null) yawCommand = new LandingYawSample(now, error.z, body != null ? (double)rate.z : double.NaN, input.z);
             return input;
         }
+
+        private Vector3 TrackGlideAttitude(Vector3 error, double rollError, Vector3 rate, Vector3 positive,
+                                           Vector3 negative, Vector3 inertia, double now)
+        {
+            if (previousRetrogradeAim.sqrMagnitude != 0) ResetRetrogradeControl();
+            double elapsed = now - glideControlUt;
+            bool reset = glideControlUt == 0 || elapsed <= 0 || elapsed > Math.Max(0.25, 2 * cfg.SampleSeconds);
+            double step = Math.Min(0.1, reset ? cfg.SampleSeconds : elapsed);
+            glideControlUt = now;
+            FlightCtrlState applied = vessel.ctrlState;
+            var currentInput = new AttitudeVector(-applied.pitch, -applied.roll, -applied.yaw);
+            var positiveAuthority = new AttitudeVector(GlideAuthority(inertia.x, positive.x), GlideAuthority(inertia.y, positive.y),
+                GlideAuthority(inertia.z, positive.z));
+            var negativeAuthority = new AttitudeVector(GlideAuthority(inertia.x, negative.x), GlideAuthority(inertia.y, negative.y),
+                GlideAuthority(inertia.z, negative.z));
+            bool rcs = RcsEnabled, gear = vessel.ActionGroups[KSPActionGroup.Gear];
+            double pressure = Math.Max(0.1, vessel.dynamicPressurekPa);
+            bool newRegime = reset || glideModelRcs != rcs || glideModelGear != gear ||
+                pressure < glideModelPressure * 0.65 || pressure > glideModelPressure * 1.55;
+            if (newRegime)
+            {
+                glideModelPressure = pressure;
+                glideModelRcs = rcs;
+                glideModelGear = gear;
+            }
+            // Keep nose tracking first while leaving some roll demand even
+            // when the pointing error is large.
+            double rollWeight = 0.25 + 0.75 * AttitudeGuidance.RollPointingWeight(error.magnitude, 35);
+            glideRollPositiveTorque = Math.Abs(positive.y);
+            glideRollNegativeTorque = Math.Abs(negative.y);
+            AttitudeVector inputs = glideRates.Update(new AttitudeVector(error.x, rollError * rollWeight, error.z),
+                AttitudeCoordinates(rate), currentInput, positiveAuthority, negativeAuthority, step, reset, newRegime,
+                manualPitch.IsOverridden, manualRoll.IsOverridden, manualYaw.IsOverridden);
+            glideMeasuredPitchRate = rate.x;
+            glideAppliedPitchInput = currentInput.X;
+            glideControlUpdates++;
+            if (trace != null) yawCommand = new LandingYawSample(now, error.z, rate.z, (float)-inputs.Z);
+            return (Vector3)WorldDirection(inputs * -1);
+        }
+
+        private static double GlideAuthority(float inertia, float torque) =>
+            float.IsNaN(torque) || float.IsInfinity(torque) || !(inertia > 0)
+                ? 0 : Math.Abs(torque) / Math.Max(1e-6, inertia);
 
         private void ResetRetrogradeControl()
         {
@@ -1416,10 +1578,53 @@ namespace KspRetroLanding
 
         private void ApplyControls(FlightCtrlState input)
         {
-            if (mode != Mode.Control || suspendedForWarp || RailsWarpActive || vessel == null || vessel.packed) return;
-            input.pitch = rotationInput.x;
-            input.roll = rotationInput.y;
-            input.yaw = rotationInput.z;
+            if (!CanWriteControls(input)) return;
+            double now = Planetarium.GetUniversalTime();
+            if (vessel == FlightGlobals.ActiveVessel && vessel.IsControllable)
+            {
+                if (now != pilotControlUt)
+                {
+                    // RemoteTech has delivered its delayed input at this point.
+                    FlightCtrlState pilot = remoteTechPilot == null ? FlightInputHandler.state : input;
+                    pilotAttitude = new Vector3(pilot.pitch, pilot.roll, pilot.yaw);
+                    resolvedAttitude = new Vector3(manualPitch.Resolve(rotationInput.x, pilot.pitch, now),
+                        manualRoll.Resolve(rotationInput.y, pilot.roll, now),
+                        manualYaw.Resolve(rotationInput.z, pilot.yaw, now));
+                    pilotControlUt = now;
+                }
+                WriteControls(input, resolvedAttitude, now);
+            }
+            else
+            {
+                if (!double.IsNaN(pilotControlUt)) ResetManualAttitude();
+                WriteControls(input, rotationInput, now);
+            }
+        }
+
+        private void ApplySanctionedControls(FlightCtrlState input)
+        {
+            if (!CanWriteControls(input)) return;
+            double now = Planetarium.GetUniversalTime();
+            WriteControls(input, now == pilotControlUt ? resolvedAttitude : rotationInput, now);
+        }
+
+        private bool CanWriteControls(FlightCtrlState input) =>
+            input != null && mode == Mode.Control && !suspendedForWarp && !RailsWarpActive && vessel != null && !vessel.packed;
+
+        private void ResetManualAttitude()
+        {
+            manualPitch = manualRoll = manualYaw = default;
+            pilotAttitude = resolvedAttitude = Vector3.zero;
+            pilotControlUt = double.NaN;
+        }
+
+        private void WriteControls(FlightCtrlState input, Vector3 attitudeInput, double now)
+        {
+            input.pitch = attitudeInput.x;
+            input.roll = attitudeInput.y;
+            input.yaw = attitudeInput.z;
+            if (trace != null && yawCommand.Valid)
+                yawWritten = yawCommand.Written(now, input.yaw);
             if (ullaging && RcsEnabled) input.Z = -1;
             if (!independentThrottle) return;
             if (unmanagedEngines.Exists(e => e.Engine != null && e.Engine.isEnabled && e.Engine.moduleIsEnabled &&
@@ -1489,7 +1694,7 @@ namespace KspRetroLanding
                 if (add == null || remove == null || hasComputer == null ||
                     !(bool)hasComputer.Invoke(null, new object[] { vessel.id })) break;
                 remoteTechVesselId = vessel.id;
-                Action<FlightCtrlState> pilot = ApplyControls;
+                Action<FlightCtrlState> pilot = ApplySanctionedControls;
                 add.Invoke(null, new object[] { remoteTechVesselId, pilot });
                 remoteTechPilot = pilot;
                 removeRemoteTechPilot = remove;
@@ -1514,6 +1719,7 @@ namespace KspRetroLanding
             removeRemoteTechPilot = null;
             remoteTechHasConnection = null;
             remoteTechConnected = null;
+            ResetManualAttitude();
         }
 
         private void OpenTrace()
@@ -1521,6 +1727,7 @@ namespace KspRetroLanding
             string directory = RecoveryLogDirectory;
             Directory.CreateDirectory(directory);
             string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff", Invariant);
+            StartLandingOutcome(directory, stamp);
             trace = File.CreateText(Path.Combine(directory, "flight-" + stamp + ".csv"));
             trace.AutoFlush = true;
             engineTrace = File.CreateText(Path.Combine(directory, "flight-engines-" + stamp + ".csv"));
@@ -1538,7 +1745,21 @@ namespace KspRetroLanding
                 ",latitude_deg,longitude_deg,touchdown_estimate_status,touchdown_estimate_lat_deg,touchdown_estimate_lon_deg" +
                 ",touchdown_waypoint_miss_m,touchdown_estimate_eta_s,touchdown_estimate_entry_s,touchdown_estimate_landing_burn_s" +
                 ",touchdown_waypoint_bearing_deg,touchdown_waypoint_east_m,touchdown_waypoint_north_m" +
-                BoostbackTraceColumns + ",render_frame,render_dt_s,far_total_calls,far_total_ms,far_peak_frame_ms,targeted_glide_tolerance_m");
+                 BoostbackTraceColumns + ",render_frame,render_dt_s,far_total_calls,far_total_ms,far_peak_frame_ms,targeted_glide_tolerance_m" +
+                 LandingYawSample.Columns + ",boostback_ignition_limit_deg" +
+                 ",glide_control_ut,glide_pitch_target_rate_deg_s,glide_roll_target_rate_deg_s,glide_yaw_target_rate_deg_s" +
+                 ",glide_roll_positive_torque_knm,glide_roll_negative_torque_knm,glide_roll_request,glide_roll_budget,glide_plan_bank_rate_deg_s" +
+                 ",pilot_control_ut,pilot_pitch_input,pilot_roll_input,pilot_yaw_input,applied_roll_input" +
+                 ",direct_glide_target_yaw_deg,direct_glide_handoff_weight" +
+                 ",glide_pitch_alpha_deg_s2,glide_roll_alpha_deg_s2,glide_yaw_alpha_deg_s2" +
+                 ",glide_pitch_response,glide_roll_response,glide_yaw_response,glide_roll_from_yaw" +
+                 ",glide_pitch_confidence,glide_roll_confidence,glide_yaw_confidence" +
+                 ",targeted_standard_fallback,targeted_fallback_reason,targeted_powered_nominal_miss_m" +
+                 ",targeted_powered_trim_east_mps2,targeted_powered_trim_north_mps2" +
+                 ",local_approach_locked,accepted_glide_snapshot_ut,planned_glide_pitch_deg,planned_glide_yaw_deg,local_approach_radius_m" +
+                 ",glide_pitch_unsmoothed_target_rate_deg_s,glide_pitch_measured_rate_deg_s,glide_control_updates,accepted_glide_published_ut" +
+                 ",glide_pitch_brake_accel_deg_s2,glide_pitch_requested_input,glide_pitch_applied_input,glide_pitch_crossings" +
+                 ",glide_prediction_east_m,glide_prediction_north_m,glide_prediction_delta_m");
             engineTrace.WriteLine("ut,bit,flight_id,part,rf,ignitions,ullage,min_kn,max_kn,actual_kn,spool_s,spool_source,available,issued,faulted,armed,flameout,previous_throttle,rf_combusting,vessel_throttle,engine_propellant_available,remotetech_connected,engine_independent_throttle_fraction,is_solid,activate_ut");
             for (int i = 0; i < engines.Count; i++)
                 Debug.LogFormat("[RetroLanding] bit {0}: {1} flightID={2}", i, engines[i].Engine.part.name, engines[i].Engine.part.flightID);
@@ -1552,7 +1773,7 @@ namespace KspRetroLanding
         private void WriteTrace(double now, Flight s, Command c, double error, double thrust, int supports,
                                 double upright, GroundReading ground, double targetProjection, double horizontalSpeed,
                                 bool unpoweredCoast, int enginesFiring, Vector3d velocity, Vector3d pointing, double rollError,
-                                double bodyPitchAoa, double coastPitchAoa, double rollRate)
+                                double bodyPitchAoa, double coastPitchAoa, double targetGlideYaw, double rollRate)
         {
             if (trace == null || (now < nextLog && c.Phase == lastPhase && c.Engines == lastMask &&
                 c.YoloTrigger == null && c.YoloInhibit == lastYoloInhibit && c.YoloState == lastYoloState)) return;
@@ -1615,11 +1836,25 @@ namespace KspRetroLanding
                 string.Format(Invariant, ",{0},{1},{2:F4},{3:F4}",
                     retrogradePitch.Authority > 0 ? (retrogradePitch.Authority / AttitudeGuidance.Degree).ToString("F3", Invariant) : "",
                     retrogradeYaw.Authority > 0 ? (retrogradeYaw.Authority / AttitudeGuidance.Degree).ToString("F3", Invariant) : "",
-                    vessel.ctrlState.pitch, vessel.ctrlState.yaw) + FootprintTrace() + BoostbackTrace(now) +
+                    vessel.ctrlState.pitch, vessel.ctrlState.yaw) + FootprintTrace() + BoostbackTrace(now, c.Phase) +
                 string.Format(Invariant, ",{0},{1:F4},{2},{3:F3},{4:F3},{5}", Time.frameCount, Time.unscaledDeltaTime,
                     farCoast.QueryCount, farCoast.QueryMilliseconds, farCoast.TakePeakFrameMilliseconds(),
                     c.Phase == Phase.Coast && targeted?.Leg == TargetedLeg.Recovery && !targeted.StandardFallback
-                        ? TargetedLandingGuidance.GlideTolerance(s.SeaLevelAltitude, targeted.Height, cfg).ToString("F2", Invariant) : ""));
+                         ? TargetedLandingGuidance.GlideTolerance(s.SeaLevelAltitude, targeted.Height, cfg).ToString("F2", Invariant) : "") +
+                 yawWritten.ToCsv(Invariant) + (c.Phase == Phase.Boostback && c.Engines != 0
+                     ? "," + c.BoostbackIgnitionAngle.ToString("F2", Invariant) : ",") +
+                (glideControlUt == 0 ? ",,,,,,,,," : string.Format(Invariant,
+                    ",{0:F6},{1:F3},{2:F3},{3:F3},{4:F3},{5:F3},{6:F5},{7:F5},{8:F3}",
+                    glideControlUt, glideRates.TargetRates.X / AttitudeGuidance.Degree,
+                    glideRates.TargetRates.Y / AttitudeGuidance.Degree, glideRates.TargetRates.Z / AttitudeGuidance.Degree,
+                    glideRollPositiveTorque, glideRollNegativeTorque, -glideRates.RollRequest,
+                    glideRates.RollBudget, double.NaN)) +
+                string.Format(Invariant, ",{0},{1:F4},{2:F4},{3:F4},{4:F4}",
+                    double.IsNaN(pilotControlUt) ? "" : pilotControlUt.ToString("F6", Invariant),
+                    pilotAttitude.x, pilotAttitude.y, pilotAttitude.z, vessel.ctrlState.roll) +
+                (FootprintAtmosphere.Finite(targetGlideYaw) ? string.Format(Invariant, ",{0:F3},{1:F3}",
+                    targetGlideYaw, targeted.GlideHandoffWeight) : ",,") + GlideRateTrace() + TargetedCaptureTrace(s.Height) +
+                GlideTimingTrace(c.Phase) + PredictionTrace());
             for (int i = 0; i < engines.Count; i++)
             {
                 EngineBinding e = engines[i];
@@ -1642,10 +1877,69 @@ namespace KspRetroLanding
             nextLog = now + 0.1;
         }
 
+        private string GlideTimingTrace(Phase phase)
+        {
+            if (phase != Phase.Coast) return ",,,,,,,,";
+            string published = PublishedGlideUt();
+            if (glideControlUt == 0) return ",,,,,,," + "," + published;
+            return string.Format(Invariant, ",{0:F3},{1:F3},{2},{3},{4:F3},{5:F3},{6:F3},{7}",
+                glideRates.UnsmoothedPitchTargetRate / AttitudeGuidance.Degree,
+                glideMeasuredPitchRate / AttitudeGuidance.Degree, glideControlUpdates, published,
+                glideRates.PitchBrakingAuthority / AttitudeGuidance.Degree,
+                glideRates.RequestedPitchInput, glideAppliedPitchInput, glideRates.PitchCrossings);
+        }
+
+        private string PublishedGlideUt()
+        {
+            var active = targeted;
+            return active == null || active.StandardFallback || !FootprintAtmosphere.Finite(active.AcceptedGlideUt) ||
+                !FootprintAtmosphere.Finite(active.AcceptedGlidePublishedUt)
+                ? "" : active.AcceptedGlidePublishedUt.ToString("F6", Invariant);
+        }
+
+        // Consecutive touchdown forecasts for the same aim point. The jump the
+        // flight review found was invisible in the CSV: two forecasts taken
+        // 0.56 s apart, with identical pitch and yaw commands, landed 481.5 m
+        // apart. Logging the east/north pair and their difference makes the
+        // first sample where the two forecasts separate identifiable offline.
+        private string PredictionTrace()
+        {
+            return "," +
+                (FootprintAtmosphere.Finite(footprintPredictionEast) ? footprintPredictionEast.ToString("F2", Invariant) : "") + "," +
+                (FootprintAtmosphere.Finite(footprintPredictionNorth) ? footprintPredictionNorth.ToString("F2", Invariant) : "") + "," +
+                (FootprintAtmosphere.Finite(footprintPredictionDelta) ? footprintPredictionDelta.ToString("F2", Invariant) : "");
+        }
+
+        private string GlideRateTrace()
+        {
+            if (glideControlUt == 0) return ",,,,,,,,,,";
+            GlideRateResponse observed = glideRates.Response;
+            AttitudeVector alpha = observed.Acceleration * (1 / AttitudeGuidance.Degree);
+            AttitudeVector strength = observed.EstimatedStrength;
+            AttitudeVector confidence = observed.Confidence;
+            return string.Format(Invariant, ",{0:F3},{1:F3},{2:F3},{3:F4},{4:F4},{5:F4},{6:F4},{7:F3},{8:F3},{9:F3}",
+                alpha.X, alpha.Y, alpha.Z, strength.X, strength.Y, strength.Z, observed.RollFromYaw,
+                confidence.X, confidence.Y, confidence.Z);
+        }
+
+        private string TargetedCaptureTrace(double clearance)
+        {
+            if (targeted == null) return ",,,,,,,,,,";
+            GlideOffsets? planned = targeted.Glide?.DirectGlide;
+            return string.Format(Invariant, ",{0},\"{1}\",{2},{3:F3},{4:F3},{5},{6},{7},{8},{9:F2}", targeted.StandardFallback,
+                targeted.FallbackReason?.Replace("\"", "\"\"") ?? "",
+                FootprintAtmosphere.Finite(footprintNominalMiss) ? footprintNominalMiss.ToString("F2", Invariant) : "",
+                footprintCorrection.X, footprintCorrection.Y, targeted.LocalApproach,
+                FootprintAtmosphere.Finite(targeted.AcceptedGlideUt) ? targeted.AcceptedGlideUt.ToString("F3", Invariant) : "",
+                planned?.Pitch.ToString("F3", Invariant), planned?.Yaw.ToString("F3", Invariant),
+                TargetedLandingGuidance.LocalApproachRadius(clearance));
+        }
+
         private void StopMode(string message, bool onContact)
         {
             Mode prior = mode;
             mode = Mode.Off;
+            CloseLandingOutcome(onContact);
             StopTargeted();
             ResetFootprint();
             controller?.CancelCatalogSearch();

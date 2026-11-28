@@ -45,6 +45,25 @@ namespace LandingPoc
             return retrograde * Math.Cos(angle) + PitchUp(retrograde, up, north) * Math.Sin(angle);
         }
 
+        internal static AttitudeVector DirectGlidePointing(AttitudeVector retrograde, AttitudeVector up,
+            AttitudeVector north, GlideOffsets offsets)
+        {
+            AttitudeVector pitchUp = PitchUp(retrograde, up, north);
+            AttitudeVector side = retrograde.Cross(pitchUp);
+            double pitch = offsets.Pitch * Degree, yaw = offsets.Yaw * Degree;
+            return (retrograde * Math.Cos(pitch) + pitchUp * Math.Sin(pitch)) * Math.Cos(yaw) + side * Math.Sin(yaw);
+        }
+
+        internal static GlideOffsets DirectGlideAngles(AttitudeVector retrograde, AttitudeVector direction,
+            AttitudeVector up, AttitudeVector north)
+        {
+            AttitudeVector pitchUp = PitchUp(retrograde, up, north);
+            AttitudeVector side = retrograde.Cross(pitchUp);
+            double forward = retrograde.Dot(direction), vertical = pitchUp.Dot(direction);
+            return new GlideOffsets(Math.Atan2(vertical, forward) / Degree,
+                Math.Atan2(side.Dot(direction), Controller.Norm(vertical, forward)) / Degree);
+        }
+
         internal static AttitudeVector BankedCoastPointing(AttitudeVector retrograde, AttitudeVector up,
             AttitudeVector north, double bankDegrees, double pitchDegrees, out AttitudeVector forward)
         {
@@ -59,6 +78,29 @@ namespace LandingPoc
                                         AttitudeVector north)
         {
             return Math.Atan2(pointing.Dot(PitchUp(retrograde, up, north)), pointing.Dot(retrograde)) / Degree;
+        }
+
+        internal static double GlideYawAssist(double yawError, double yawRate)
+        {
+            // Release yaw around a settled pitch plane, including residual
+            // yaw velocity so the assist can brake a turn before releasing.
+            double demand = Math.Max(Math.Abs(yawError) / Degree, Math.Abs(yawRate) / (0.5 * Degree));
+            double blend = Math.Max(0, Math.Min(1, (demand - 1) / 3));
+            return blend * blend * (3 - 2 * blend);
+        }
+
+        internal static double RollPointingWeight(double pointingError, double zeroRollError = 20)
+        {
+            double fullRollError = Math.Min(5, zeroRollError / 2);
+            double blend = Math.Max(0, Math.Min(1, (pointingError / Degree - fullRollError) / (zeroRollError - fullRollError)));
+            return 1 - blend * blend * (3 - 2 * blend);
+        }
+
+        internal static double LimitRollForPointing(double pitch, double roll, double yaw)
+        {
+            // Budget roll from the normalized control left after pointing.
+            double remaining = Math.Max(0, 1 - Math.Sqrt(pitch * pitch + yaw * yaw));
+            return Clamp(roll, remaining);
         }
 
         private static AttitudeVector PitchUp(AttitudeVector retrograde, AttitudeVector up, AttitudeVector north)

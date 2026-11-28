@@ -13,6 +13,7 @@ namespace KspRetroLanding
         private static readonly Color On = new Color(0.53f, 0.87f, 0.73f);
         private static readonly Color OnFill = new Color(0.14f, 0.30f, 0.25f);
         private static readonly Color ThrustCenter = new Color(0.97f, 0.74f, 0.45f);
+        private static readonly Color MassCenter = new Color(0.72f, 0.89f, 1f);
 
         private struct EngineReading
         {
@@ -38,38 +39,40 @@ namespace KspRetroLanding
         private IList<EngineBinding> source;
         private double nextIdleMeasure;
         private ModuleEngines selected;
-        private Vector2 center, forceCenter;
+        private Vector2 center, forceCenter, massCenter;
         private float radius, totalThrust;
         private int producing, commanded;
         private Texture2D ring, disk, diamond, rim;
         private GUIStyle nozzleText;
 
-        internal void Draw(Vessel active, IList<EngineBinding> controlled, long command)
+        internal void Draw(Vessel active, IList<EngineBinding> controlled, long command, LandingPanelLayout layout, GUIStyle label)
         {
             if (Event.current.type == EventType.Layout)
                 Capture(active, controlled, command);
 
-            GUILayout.BeginHorizontal();
-            GUILayout.BeginVertical();
-            GUILayout.Label("Engine bay  |  Aft view");
-            float size = Mathf.Clamp(Screen.height - 440, 168, 276);
-            Rect plot = GUILayoutUtility.GetRect(size, size, GUILayout.ExpandWidth(false));
+            if (layout.StackEngineBay) GUILayout.BeginVertical();
+            else GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical(GUILayout.Width(layout.PlotSize), GUILayout.ExpandWidth(false));
+            GUILayout.Label("Engine bay  |  Aft view", label);
+            Rect plot = GUILayoutUtility.GetRect(layout.PlotSize, layout.PlotSize, GUILayout.ExpandWidth(false));
             DrawPlot(plot);
-            GUILayout.Label("● On    ○ Off    ◇ Thrust center");
+            GUILayout.Label("● On    ○ Off    ◇ Thrust center", label);
+            GUILayout.Label("+ Center of mass", label);
             GUILayout.EndVertical();
 
-            GUILayout.BeginVertical(GUILayout.MinWidth(138));
-            GUILayout.Label("Producing  " + producing + " / " + readings.Count);
-            GUILayout.Label("Thrust  " + totalThrust.ToString("N1", CultureInfo.InvariantCulture) + " kN");
-            GUILayout.Label("Commanded  " + commanded);
+            GUILayout.BeginVertical(GUILayout.Width(layout.ReadoutWidth), GUILayout.ExpandWidth(false));
+            GUILayout.Label("Producing  " + producing + " / " + readings.Count, label);
+            GUILayout.Label("Thrust  " + totalThrust.ToString("N1", CultureInfo.InvariantCulture) + " kN", label);
+            GUILayout.Label("Commanded  " + commanded, label);
             GUILayout.Space(8);
             int inspected = readings.FindIndex(e => e.Engine == selected);
             EngineReading engine = inspected >= 0 ? readings[inspected] : default;
-            GUILayout.Label(inspected >= 0 ? "Engine " + engine.Label + (engine.On ? "  |  On" : "  |  Off") : "Engine  —");
-            GUILayout.Label(inspected >= 0 ? engine.Thrust.ToString("N1", CultureInfo.InvariantCulture) + " kN" : "—");
-            GUILayout.Label(inspected >= 0 && engine.Commanded ? "Selected for firing" : " ");
+            GUILayout.Label(inspected >= 0 ? "Engine " + engine.Label + (engine.On ? "  |  On" : "  |  Off") : "Engine  —", label);
+            GUILayout.Label(inspected >= 0 ? engine.Thrust.ToString("N1", CultureInfo.InvariantCulture) + " kN" : "—", label);
+            GUILayout.Label(inspected >= 0 && engine.Commanded ? "Selected for firing" : " ", label);
             GUILayout.EndVertical();
-            GUILayout.EndHorizontal();
+            if (layout.StackEngineBay) GUILayout.EndVertical();
+            else GUILayout.EndHorizontal();
         }
 
         private void Capture(Vessel active, IList<EngineBinding> controlled, long command)
@@ -102,6 +105,8 @@ namespace KspRetroLanding
             readings.Clear();
             nozzles.Clear();
             center = forceCenter = Vector2.zero;
+            Vector3 localMass = frame.InverseTransformDirection((Vector3)(active.CoMD - (Vector3d)frame.position));
+            massCenter = new Vector2(localMass.x, localMass.z);
             radius = totalThrust = 0;
             producing = commanded = 0;
             int mounted = 0;
@@ -110,7 +115,7 @@ namespace KspRetroLanding
             {
                 EngineBinding binding = source[i];
                 ModuleEngines engine = binding.Engine;
-                if (engine == null) continue;
+                if (engine == null || !binding.ShowInEngineBay) continue;
                 var reading = new EngineReading { Engine = engine, Thrust = Mathf.Max(0, engine.finalThrust),
                     On = binding.ThrustEstablished, Commanded = (command & (1L << i)) != 0,
                     Label = (i + 1).ToString(CultureInfo.InvariantCulture) };
@@ -160,7 +165,9 @@ namespace KspRetroLanding
                 readings[central] = engine;
                 if (selected == null) selected = engine.Engine;
             }
-            if (selected == null && readings.Count > 0) selected = readings[0].Engine;
+            if (selected == null || !readings.Exists(engine => engine.Engine == selected))
+                selected = readings.Count == 0 ? null : readings[0].Engine;
+            radius = Mathf.Max(radius, (massCenter - center).magnitude);
         }
 
         private void MeasureIdleEngines(Vessel active)
@@ -211,6 +218,12 @@ namespace KspRetroLanding
             }
             if (repaint && producing > 0)
                 DrawTexture(At(Project(plot, forceCenter, scale), 12), diamond, ThrustCenter);
+            if (repaint)
+            {
+                Vector2 point = Project(plot, massCenter, scale);
+                DrawTexture(new Rect(point.x - 7, point.y - 1, 14, 2), Texture2D.whiteTexture, MassCenter);
+                DrawTexture(new Rect(point.x - 1, point.y - 7, 2, 14), Texture2D.whiteTexture, MassCenter);
+            }
         }
 
         private Vector2 Project(Rect area, Vector2 position, float scale)

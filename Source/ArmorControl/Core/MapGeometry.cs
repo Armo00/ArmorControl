@@ -29,6 +29,24 @@ namespace ArmorOverhaul.ArmorControl.Core
         internal static bool Finite(double value) { return !double.IsNaN(value) && !double.IsInfinity(value); }
         internal static double WrapLongitude(double value) { return ((value + 180) % 360 + 360) % 360 - 180; }
 
+        // Ground range and initial bearing as seen by an observer at the target.
+        internal static void ImpactOffset(double radius, double targetLat, double targetLon,
+            double impactLat, double impactLon, out double metres, out double bearing)
+        {
+            metres = bearing = double.NaN;
+            if (!Finite(radius) || radius <= 0 || !Finite(targetLat) || !Finite(impactLat) ||
+                Math.Abs(targetLat) > 90 || Math.Abs(impactLat) > 90 || !Finite(targetLon) || !Finite(impactLon)) return;
+            const double rad = Math.PI / 180;
+            double origin = targetLat * rad, end = impactLat * rad, delta = WrapLongitude(impactLon - targetLon) * rad;
+            double east = Math.Cos(end) * Math.Sin(delta);
+            double north = Math.Cos(origin) * Math.Sin(end) - Math.Sin(origin) * Math.Cos(end) * Math.Cos(delta);
+            double dot = Math.Sin(origin) * Math.Sin(end) + Math.Cos(origin) * Math.Cos(end) * Math.Cos(delta);
+            double horizontal = Math.Sqrt(east * east + north * north);
+            metres = radius * Math.Atan2(horizontal, dot);
+            if (horizontal > 1e-12 && Math.Abs(targetLat) < 90)
+                bearing = (Math.Atan2(east, north) / rad + 360) % 360;
+        }
+
         internal static MapDefaultWindow Default(bool atmosphere, double entryUt, double periapsis, double impactUt, double now)
         {
             if (atmosphere && Finite(entryUt)) return new MapDefaultWindow { Start = entryUt - 600, Hours = 3, Reason = "atmosphere" };

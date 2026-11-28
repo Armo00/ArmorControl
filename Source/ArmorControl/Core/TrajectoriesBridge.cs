@@ -29,9 +29,6 @@ namespace ArmorOverhaul.ArmorControl.Core
             try
             {
                 snapshot.Version = Convert.ToString(GetApi("GetVersion"));
-                // Optional visualization must never disable the settings/impact telemetry.
-                try { snapshot.GroundPathsJson = CapturePaths(vessel); }
-                catch (Exception error) { snapshot.GroundPathsJson = "[]"; snapshot.PathStatus = "Unable to read trajectory: " + error.GetBaseException().Message; }
                 snapshot.DisplayTrajectories = GetSetting<bool>("DisplayTrajectories");
                 snapshot.DisplayTrajectoriesInFlight = GetSetting<bool>("DisplayTrajectoriesInFlight");
                 snapshot.AlwaysUpdate = GetSetting<bool>("AlwaysUpdate");
@@ -50,7 +47,22 @@ namespace ArmorOverhaul.ArmorControl.Core
                 snapshot.MaximumDecelerationG = Convert.ToDouble(GetStatic(trajectoryType, "MaxAccel") ?? 0f) / 9.80665d;
 
                 var patches = (GetStatic(trajectoryType, "Patches") as IEnumerable)?.Cast<object>().ToArray();
-                object impactPatch = patches?.LastOrDefault();
+                bool current = vessel != null && ReferenceEquals(GetStatic(scenarioType, "AttachedVessel"), vessel);
+                double now = vessel == null ? double.NaN : Planetarium.GetUniversalTime();
+                object startTime = PathMember(PathMember(patches?.FirstOrDefault(), "StartingState"), "Time");
+                double age = startTime == null ? double.NaN : now - Convert.ToDouble(startTime);
+                bool fresh = current && age >= -1 && age <= Math.Max(10, TimeWarp.CurrentRate * 2 + 1);
+                object impactPatch = fresh ? patches?.LastOrDefault() : null;
+                if (fresh)
+                {
+                    try { snapshot.GroundPathsJson = CapturePaths(vessel); }
+                    catch (Exception error) { snapshot.GroundPathsJson = "[]"; snapshot.PathStatus = "Unable to read trajectory: " + error.GetBaseException().Message; }
+                }
+                else
+                {
+                    snapshot.GroundPathsJson = "[]";
+                    nextPathCapture = 0;
+                }
                 var body = PathMember(PathMember(impactPatch, "StartingState"), "ReferenceBody") as CelestialBody;
                 object impact = PathMember(impactPatch, "ImpactPosition");
                 object velocityValue = PathMember(impactPatch, "ImpactVelocity");
@@ -60,6 +72,7 @@ namespace ArmorOverhaul.ArmorControl.Core
                     Vector3d relative = (Vector3d)impact;
                     Vector3d position = relative + body.position;
                     snapshot.ImpactAvailable = true;
+                    snapshot.ImpactBody = body.bodyName;
                     snapshot.TimeToImpact = Convert.ToDouble(PathMember(impactPatch, "EndTime")) - Planetarium.GetUniversalTime();
                     snapshot.ImpactLatitude = body.GetLatitude(position);
                     snapshot.ImpactLongitude = body.GetLongitude(position);
@@ -77,6 +90,7 @@ namespace ArmorOverhaul.ArmorControl.Core
                 if (target is Vector3d && targetBody != null && targetBody == (body ?? vessel?.mainBody)) {
                     Vector3d coordinates = (Vector3d)target;
                     snapshot.TargetAvailable = true;
+                    snapshot.TargetOnVesselBody = current && targetBody == vessel.mainBody;
                     snapshot.TargetLatitude = coordinates.x;
                     snapshot.TargetLongitude = coordinates.y;
                     snapshot.TargetAltitude = coordinates.z;
@@ -86,6 +100,8 @@ namespace ArmorOverhaul.ArmorControl.Core
                         snapshot.ImpactTargetDistance = Convert.ToDouble(distance.Invoke(null, new object[] {
                             targetBody.Radius + snapshot.ImpactAltitude, snapshot.ImpactLatitude, snapshot.ImpactLongitude,
                             snapshot.TargetLatitude, snapshot.TargetLongitude }));
+                        MapGeometry.ImpactOffset(targetBody.Radius, snapshot.TargetLatitude, snapshot.TargetLongitude,
+                            snapshot.ImpactLatitude, snapshot.ImpactLongitude, out _, out snapshot.TargetImpactBearing);
                     }
                 }
                 ReadProfile(snapshot);
@@ -243,6 +259,104 @@ namespace ArmorOverhaul.ArmorControl.Core
             return TrajectoryMemberAccess.Read(value, name);
         }
 
+        private static IList FreshFarPatches(Vessel vessel, double now)
+        {
+            if (vessel == null || !EnsureReady(out _)
+                || !ReferenceEquals(GetStatic(scenarioType, "AttachedVessel"), vessel)
+                || !Equals(GetStatic(trajectoryType, "AerodynamicModelName"), "FAR")) return null;
+            var patches = GetStatic(trajectoryType, "Patches") as IList;
+            if (patches == null || patches.Count == 0) return null;
+            var start = PathMember(patches[0], "StartingState");
+            if (!ReferenceEquals(PathMember(start, "ReferenceBody"), vessel.mainBody)
+                || !(PathMember(start, "Time") is double stamp) || !MapGeometry.Finite(stamp)
+                || now - stamp > Math.Max(10, TimeWarp.CurrentRate * 2 + 1) || stamp > now + 1) return null;
+            return patches;
+        }
+
+        // The atmospheric patch ends at touchdown. The stored points can fall entirely
+        // between two requested times, even when the predictor has a complete solution.
+        internal static bool AnyLaterFarDescentPoint(Vessel vessel, double afterSeconds, Func<double, double, bool> matches)
+        {
+            try
+            {
+                double now = Planetarium.GetUniversalTime();
+                var patches = FreshFarPatches(vessel, now);
+                if (patches == null) return false;
+                bool bodyFixed = GetSetting<bool>("BodyFixedMode");
+                foreach (var patch in patches)
+                {
+                    if (!ReferenceEquals(PathMember(PathMember(patch, "StartingState"), "ReferenceBody"), vessel.mainBody)) break;
+                    if (!(PathMember(patch, "AtmosphericTrajectory") is Array points)) continue;
+                    for (int i = points.Length - 1; i >= 0; i--)
+                    {
+                        if (!ReadDescentPoint(points.GetValue(i), vessel.mainBody, now, bodyFixed,
+                            out double time, out double height, out _, out double down)) continue;
+                        if (time <= now + afterSeconds) break;
+                        if (height > 0 && down > 0 && matches(height, down)) return true;
+                    }
+                }
+            }
+            catch (Exception) { /* The game may have replaced its current prediction. */ }
+            return false;
+        }
+
+        internal static bool TryFarDescentSample(Vessel vessel, double seconds, out double clearance, out double speed, out double downward)
+        {
+            clearance = speed = downward = double.NaN;
+            try
+            {
+                double now = Planetarium.GetUniversalTime(), wanted = now + seconds;
+                var patches = FreshFarPatches(vessel, now);
+                if (patches == null) return false;
+                bool bodyFixed = GetSetting<bool>("BodyFixedMode");
+                foreach (var patch in patches)
+                {
+                    if (!ReferenceEquals(PathMember(PathMember(patch, "StartingState"), "ReferenceBody"), vessel.mainBody)) break;
+                    if (!(PathMember(patch, "AtmosphericTrajectory") is Array points) || points.Length == 0) continue;
+                    int lo = 0, hi = points.Length;
+                    while (lo < hi)
+                    {
+                        int mid = lo + (hi - lo) / 2;
+                        if (Convert.ToDouble(PathMember(points.GetValue(mid), "time")) < wanted) lo = mid + 1;
+                        else hi = mid;
+                    }
+                    if (lo >= points.Length) continue;
+                    double previousTime = now, previousHeight = vessel.radarAltitude, previousSpeed = vessel.srfSpeed;
+                    double previousDown = -vessel.verticalSpeed;
+                    if (lo > 0 && !ReadDescentPoint(points.GetValue(lo - 1), vessel.mainBody, now, bodyFixed, out previousTime, out previousHeight, out previousSpeed, out previousDown)) return false;
+                    if (!ReadDescentPoint(points.GetValue(lo), vessel.mainBody, now, bodyFixed, out double time, out double height, out double velocity, out double down)
+                        || time <= previousTime || time - previousTime > 15) return false;
+                    double fraction = Math.Min(1, Math.Max(0, (wanted - previousTime) / (time - previousTime)));
+                    clearance = previousHeight + (height - previousHeight) * fraction;
+                    speed = previousSpeed + (velocity - previousSpeed) * fraction;
+                    downward = previousDown + (down - previousDown) * fraction;
+                    return true;
+                }
+            }
+            catch (Exception) { /* No complete FAR patch for the active vessel yet. */ }
+            return false;
+        }
+
+        private static bool ReadDescentPoint(object point, CelestialBody body, double now, bool bodyFixed,
+            out double time, out double height, out double speed, out double downward)
+        {
+            time = height = speed = downward = double.NaN;
+            if (!(PathMember(point, "pos") is Vector3d position) || !(PathMember(point, "orbitalVelocity") is Vector3d velocity)
+                || !(PathMember(point, "time") is double ut) || !(PathMember(point, "groundAltitude") is float terrain)) return false;
+            time = ut;
+            height = position.magnitude - body.Radius - Math.Max(0, terrain);
+            // Trajectories rotates only the stored position when its body-fixed display is on.
+            // Restore the original radial direction before pairing it with orbitalVelocity.
+            Vector3d radial = position.normalized;
+            if (bodyFixed)
+                radial = Quaternion.AngleAxis((float)((ut - now) * body.angularVelocity.magnitude * Mathf.Rad2Deg),
+                    (Vector3)body.angularVelocity.normalized) * (Vector3)radial;
+            Vector3d surfaceVelocity = velocity - body.getRFrmVel(body.position + radial * position.magnitude);
+            speed = surfaceVelocity.magnitude;
+            downward = -Vector3d.Dot(surfaceVelocity, radial);
+            return MapGeometry.Finite(height) && MapGeometry.Finite(speed) && MapGeometry.Finite(downward) && MapGeometry.Finite(time);
+        }
+
         private static string CapturePaths(Vessel vessel)
         {
             if (vessel == null) return "[]";
@@ -280,6 +394,43 @@ namespace ArmorOverhaul.ArmorControl.Core
                 json.Append(OrbitGeometry.Points(points));
             }
             return pathCache = json.Append(']').ToString();
+        }
+
+        internal static bool TryReadImpact(Vessel vessel, double now, out double latitude,
+            out double longitude, out double seconds, out double speed)
+        {
+            latitude = longitude = seconds = speed = 0;
+            if (vessel == null || !EnsureReady(out _)) return false;
+            try
+            {
+                if (!ReferenceEquals(GetStatic(assembly.GetType("Trajectories.Trajectories"), "AttachedVessel"), vessel) ||
+                    !(GetStatic(trajectoryType, "Patches") is IEnumerable patches)) return false;
+                bool first = true;
+                foreach (object patch in patches)
+                {
+                    object start = PathMember(patch, "StartingState");
+                    if (!ReferenceEquals(PathMember(start, "ReferenceBody"), vessel.mainBody)) return false;
+                    // A map can display older predictions. Steering needs a recent vessel state.
+                    if (first)
+                    {
+                        var stamp = PathMember(start, "Time");
+                        double age = stamp == null ? double.NaN : now - Convert.ToDouble(stamp);
+                        if (!(age >= -0.1 && age <= 2)) return false;
+                        first = false;
+                    }
+                    if (!(PathMember(patch, "ImpactPosition") is Vector3d relative)) continue;
+                    Vector3d world = relative + vessel.mainBody.position;
+                    latitude = vessel.mainBody.GetLatitude(world);
+                    longitude = vessel.mainBody.GetLongitude(world);
+                    seconds = Convert.ToDouble(PathMember(patch, "EndTime")) - now;
+                    if (PathMember(patch, "ImpactVelocity") is Vector3d velocity)
+                        speed = (velocity - vessel.mainBody.getRFrmVel(world)).magnitude;
+                    return seconds > 0 && MapGeometry.Finite(seconds) && MapGeometry.Finite(latitude) &&
+                        MapGeometry.Finite(longitude) && MapGeometry.Finite(speed);
+                }
+            }
+            catch (Exception error) { RecordFailure(error); }
+            return false;
         }
 
         internal static MapPrediction CaptureMapPrediction(Vessel vessel)

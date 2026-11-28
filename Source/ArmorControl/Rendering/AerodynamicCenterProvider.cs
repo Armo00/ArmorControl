@@ -11,6 +11,7 @@ namespace ArmorOverhaul.ArmorControl.Rendering
         private const float MinimumForceSquared = 1e-8f;
         private static MethodInfo vesselForceMethod;
         private static MethodInfo vesselTorqueMethod;
+        private static MethodInfo vesselSimulationMethod;
         private static bool farBindingAttempted;
 
         internal static AerodynamicCenterSnapshot Capture(Vessel vessel, VesselImageRenderer renderer)
@@ -52,6 +53,32 @@ namespace ArmorOverhaul.ArmorControl.Rendering
             }
         }
 
+        internal static bool TryGetForce(Vessel vessel, out Vector3 force)
+        {
+            force = Vector3.zero;
+            try
+            {
+                if (!EnsureFarBinding() || vessel == null) return false;
+                force = (Vector3)vesselForceMethod.Invoke(null, new object[] { vessel });
+                return Finite(force);
+            }
+            catch (TargetInvocationException) { return false; }
+        }
+
+        internal static bool TrySimulatedForce(Vessel vessel, out Vector3 force)
+        {
+            force = Vector3.zero;
+            if (!EnsureFarBinding() || vessel == null || vesselSimulationMethod == null) return false;
+            try
+            {
+                object[] args = { vessel, Vector3.zero, Vector3.zero, (Vector3)vessel.srf_velocity, vessel.altitude };
+                vesselSimulationMethod.Invoke(null, args);
+                force = (Vector3)args[1];
+                return Finite(force);
+            }
+            catch (TargetInvocationException) { return false; }
+        }
+
         private static bool EnsureFarBinding()
         {
             if (vesselForceMethod != null && vesselTorqueMethod != null) return true;
@@ -66,6 +93,8 @@ namespace ArmorOverhaul.ArmorControl.Rendering
                     null, new[] { typeof(Vessel) }, null);
                 vesselTorqueMethod = api.GetMethod("VesselAerodynamicTorque", BindingFlags.Public | BindingFlags.Static,
                     null, new[] { typeof(Vessel) }, null);
+                vesselSimulationMethod = api.GetMethod("CalculateVesselAeroForces", BindingFlags.Public | BindingFlags.Static,
+                    null, new[] { typeof(Vessel), typeof(Vector3).MakeByRefType(), typeof(Vector3).MakeByRefType(), typeof(Vector3), typeof(double) }, null);
                 break;
             }
             return vesselForceMethod != null && vesselTorqueMethod != null;

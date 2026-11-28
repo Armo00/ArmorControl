@@ -22,11 +22,82 @@ namespace LandingPoc
     internal readonly struct FootprintGlideSteering
     {
         internal readonly double BankDegrees, RollSeconds;
+        private readonly AttitudeVector observedDirection, desiredDirection;
+        private readonly double pointingError, pointingSeconds;
+        private readonly bool trackRollProgress;
+        internal readonly bool UsesMeasuredPose;
+        internal readonly bool IsAcquiring;
+        internal readonly DirectGlideForecast Direct;
 
-        internal FootprintGlideSteering(double bankDegrees, double rollRate, double currentBank = 0)
+        internal FootprintGlideSteering(DirectGlideForecast direct) : this()
         {
+            Direct = direct;
+        }
+
+        internal FootprintGlideSteering(double bankDegrees, double rollRate, double currentBank = 0,
+                                        double desiredAoa = 0, AttitudeVector currentDirection = default, double responseSeconds = 0,
+                                        double observedBankRate = double.NaN, double commandedBank = double.NaN,
+                                        bool useRealizablePose = false)
+        {
+            Direct = null;
             BankDegrees = bankDegrees;
-            RollSeconds = Math.Abs(AttitudeGuidance.WrapDegrees(bankDegrees - currentBank)) / rollRate;
+            trackRollProgress = useRealizablePose;
+            double change = AttitudeGuidance.WrapDegrees(bankDegrees - currentBank);
+            double heldError = AttitudeGuidance.WrapDegrees(commandedBank - currentBank);
+            double effectiveRollRate = rollRate;
+            // If the previous command is already asking for this turn, use
+            // its observed progress in the moving wind frame.
+            if (useRealizablePose && FootprintAtmosphere.Finite(observedBankRate) &&
+                Math.Abs(heldError) > 5 && change * heldError > 0)
+                effectiveRollRate = Math.Max(0, Math.Min(rollRate, Math.Sign(change) * observedBankRate));
+            RollSeconds = change == 0 ? 0 : effectiveRollRate > 0 ? Math.Abs(change) / effectiveRollRate : double.PositiveInfinity;
+            UsesMeasuredPose = currentDirection.Length > 0.5;
+            observedDirection = desiredDirection = default;
+            pointingError = pointingSeconds = 0;
+            IsAcquiring = false;
+            if (!UsesMeasuredPose) return;
+
+            observedDirection = currentDirection.Unit;
+            double toBank = bankDegrees * AttitudeGuidance.Degree;
+            double toPitch = desiredAoa * AttitudeGuidance.Degree;
+            desiredDirection = new AttitudeVector(Math.Cos(toPitch), Math.Sin(toPitch) * Math.Cos(toBank),
+                Math.Sin(toPitch) * Math.Sin(toBank));
+            pointingError = Math.Acos(Math.Max(-1, Math.Min(1, observedDirection.Dot(desiredDirection))));
+            pointingSeconds = Math.Max(responseSeconds, pointingError / (AttitudeGuidance.Degree * rollRate));
+            IsAcquiring = Math.Abs(change) > 5 || pointingError > 3 * AttitudeGuidance.Degree;
+        }
+
+        internal double AcquisitionSeconds => Math.Max(pointingSeconds, RollSeconds);
+
+        internal double RollRateFraction(double elapsed) => !UsesMeasuredPose || elapsed >= pointingSeconds ? 1 :
+            AttitudeGuidance.RollPointingWeight(pointingError * (1 - elapsed / pointingSeconds));
+
+        internal void Pose(double elapsed, double rollElapsed, double desiredAoa, out double bank, out double pitchFraction)
+        {
+            bank = BankDegrees;
+            pitchFraction = 0;
+            if (desiredAoa == 0) return;
+            if (!UsesMeasuredPose)
+            {
+                if (rollElapsed + 1e-8 >= RollSeconds) pitchFraction = 1;
+                return;
+            }
+            double progress = elapsed >= pointingSeconds ? 1 : elapsed / pointingSeconds;
+            if (trackRollProgress && RollSeconds > 0) progress = Math.Min(progress, rollElapsed / RollSeconds);
+            if (progress >= 1)
+            {
+                pitchFraction = 1;
+                return;
+            }
+
+            // Follow the nose even while body roll is waiting for authority.
+            // Use the sampled AoA for the force magnitude and rotate lift into
+            // the plane of the transient nose direction.
+            var nose = observedDirection + (desiredDirection - observedDirection) * progress;
+            int sign = Math.Sign(desiredAoa);
+            bank = Math.Atan2(sign * nose.Z, sign * nose.Y) / AttitudeGuidance.Degree;
+            double transverse = Math.Sqrt(nose.Y * nose.Y + nose.Z * nose.Z);
+            pitchFraction = Math.Min(1, Math.Atan2(transverse, nose.X) / Math.Abs(desiredAoa * AttitudeGuidance.Degree));
         }
     }
 
@@ -82,20 +153,21 @@ namespace LandingPoc
         }
 
         internal bool Acceleration(double altitude, double horizontal, double vertical, double mass,
-                                   bool pitch, out double along, out double up, out double cross, double bankDegrees = 0)
+                                   bool pitch, out double along, out double up, out double cross, double bankDegrees = 0,
+                                   DirectGlideAero direct = null, GlideOffsets offsets = default)
         {
             along = up = cross = 0;
             double speedSquared = horizontal * horizontal + vertical * vertical;
             if (depth <= 0 || altitude >= depth || speedSquared < 4) return true;
-            if (pitch && !pitchedAvailable) return false;
-            FootprintAero coefficients = pitch ? pitched : retrograde;
+            if (direct == null && pitch && !pitchedAvailable) return false;
+            FootprintAero coefficients = direct != null ? direct.For(offsets) : pitch ? pitched : retrograde;
             if (!coefficients.Valid) return true;
             double at = Math.Max(0, altitude) * (pressure.Length - 1) / depth;
             int index = Math.Min(pressure.Length - 2, (int)at);
             double fraction = at - index;
             double q = (pressure[index] + fraction * (pressure[index + 1] - pressure[index])) * speedSquared / mass;
             double speed = Math.Sqrt(speedSquared);
-            var grid = pitch ? pitchedGrid : retrogradeGrid;
+            var grid = direct != null ? null : pitch ? pitchedGrid : retrogradeGrid;
             if (grid != null && relativeDensity != null)
             {
                 double density = relativeDensity[index] + fraction * (relativeDensity[index + 1] - relativeDensity[index]);
@@ -108,7 +180,7 @@ namespace LandingPoc
                 }
             }
             double lift = coefficients.Lift, side = coefficients.Cross;
-            if (pitch && bankDegrees != 0)
+            if (direct == null && pitch && bankDegrees != 0)
             {
                 // Roll about the relative wind, then pitch in the rolled plane.
                 // The transverse force rotates with the pitch plane.
@@ -120,6 +192,20 @@ namespace LandingPoc
             up = q * (-coefficients.Drag * vertical + lift * horizontal) / speed;
             cross = q * side;
             return Finite(along) && Finite(up) && Finite(cross);
+        }
+
+        internal bool AccelerationWithPitchFraction(double altitude, double horizontal, double vertical, double mass,
+            double pitchFraction, double bankDegrees, out double along, out double up, out double cross)
+        {
+            if (!Acceleration(altitude, horizontal, vertical, mass, pitchFraction > 0,
+                out along, out up, out cross, bankDegrees)) return false;
+            if (pitchFraction <= 0 || pitchFraction >= 1) return true;
+            if (!Acceleration(altitude, horizontal, vertical, mass, false,
+                out double baseAlong, out double baseUp, out double baseCross)) return false;
+            along = baseAlong + pitchFraction * (along - baseAlong);
+            up = baseUp + pitchFraction * (up - baseUp);
+            cross = baseCross + pitchFraction * (cross - baseCross);
+            return true;
         }
 
         internal static bool Finite(double x) => !double.IsNaN(x) && !double.IsInfinity(x);
@@ -138,6 +224,8 @@ namespace LandingPoc
         internal GlideCheckpoint GlideStart;
         internal double Along, Cross, Seconds, EntrySeconds, LandingSeconds, TouchdownMass;
         internal double GlideRollSeconds, GlidePitchSeconds, EntryDeltaV;
+        internal double PoweredNominalMiss;
+        internal AttitudeVector PoweredCorrection;
         internal bool HasPoint, UsesFar, Atmospheric, EntryCompleted;
     }
 
@@ -148,7 +236,18 @@ namespace LandingPoc
 
         internal Func<CancellationToken, TouchdownEstimate> CaptureFootprint(
             Flight flight, FootprintAtmosphere atmosphere, double radius, FootprintGlideSteering glide = default,
-            FootprintAtmosphere entryAtmosphere = null, bool screenOnly = false, bool captureGlide = false)
+            FootprintAtmosphere entryAtmosphere = null, bool screenOnly = false, bool captureGlide = false,
+            bool returnOnly = false, bool unpowered = false)
+        {
+            var predict = CaptureFootprintModel(flight, atmosphere, radius, glide, entryAtmosphere,
+                screenOnly, captureGlide, returnOnly, unpowered);
+            return stop => predict(default, stop);
+        }
+
+        internal Func<AttitudeVector, CancellationToken, TouchdownEstimate> CaptureFootprintModel(
+            Flight flight, FootprintAtmosphere atmosphere, double radius, FootprintGlideSteering glide = default,
+            FootprintAtmosphere entryAtmosphere = null, bool screenOnly = false, bool captureGlide = false,
+            bool returnOnly = false, bool unpowered = false)
         {
             Engine[] engines = (Engine[])specs.Clone();
             Settings settings = cfg.Copy();
@@ -167,13 +266,18 @@ namespace LandingPoc
             flight.EngineThrustAccelerations = null;
             flight.IgnitionElapsed = flight.IgnitionElapsed == null ? null : (double[])flight.IgnitionElapsed.Clone();
             flight.Propellant = flight.Propellant?.ForForecast();
+            if (unpowered)
+            {
+                flight.Running = flight.Starting = flight.IssuedStarts = 0;
+                flight.LateralThrustAcceleration = flight.VerticalThrustAcceleration = 0;
+            }
 
-            return stop =>
+            return (correction, stop) =>
             {
                 stop.ThrowIfCancellationRequested();
-                var clone = new Controller(engines, settings, control)
+                var clone = new Controller(engines, settings.Copy(), control)
                 {
-                    phase = currentPhase,
+                    phase = unpowered ? Phase.Coast : currentPhase,
                     selected = currentBank,
                     previousEntryAltitude = entryAltitude,
                     plan = currentPlan,
@@ -189,15 +293,21 @@ namespace LandingPoc
                 if (currentBank != 0) clone.cachedMasks.Add(currentBank);
                 if (currentPlan.Main != null) clone.cachedMasks.Add(currentPlan.Main.Mask);
                 if (currentPlan.Final != null) clone.cachedMasks.Add(currentPlan.Final.Mask);
-                return clone.TraceFootprint(flight, atmosphere, radius, glide, entryAtmosphere, screenOnly, captureGlide, stop);
+                Flight sample = flight;
+                sample.Propellant = flight.Propellant?.ForForecast();
+                sample.IgnitionElapsed = flight.IgnitionElapsed == null ? null : (double[])flight.IgnitionElapsed.Clone();
+                return clone.TraceFootprint(sample, atmosphere, radius, glide, entryAtmosphere,
+                    screenOnly || returnOnly, captureGlide, stop, returnOnly, unpowered, correction);
             };
         }
 
         private TouchdownEstimate TraceFootprint(Flight s, FootprintAtmosphere air, double radius,
                                                 FootprintGlideSteering glide, FootprintAtmosphere entryAir,
-                                                bool screenOnly, bool captureGlide, CancellationToken stop)
+                                                bool screenOnly, bool captureGlide, CancellationToken stop, bool returnOnly = false,
+                                                bool unpowered = false, AttitudeVector correction = default)
         {
-            var result = new TouchdownEstimate { Status = "no_plan", UsesFar = air.UsesFar, Atmospheric = air.IsAtmospheric };
+            var result = new TouchdownEstimate { Status = "no_plan", UsesFar = air.UsesFar, Atmospheric = air.IsAtmospheric,
+                PoweredNominalMiss = double.NaN };
             if (s.SolidBurnActive || s.Contact || phase == Phase.Yolo || s.Mass <= 0 || radius <= 0)
                 return result;
 
@@ -207,9 +317,13 @@ namespace LandingPoc
             double vx = s.SurfaceHorizontalSpeed ?? s.Vx, vy = 0;
             double headingX = 1, headingY = 0;
             double thrustX = s.LateralThrustAcceleration, thrustUp = s.VerticalThrustAcceleration;
+            double thrustCross = s.CrossThrustAcceleration;
             double pitch = Math.Atan2(thrustX, Math.Max(0.01, thrustUp));
             double nextAero = 0;
+            double glideElapsed = 0;
+            double glideRollElapsed = 0;
             bool previouslyRolling = false;
+            bool entryRequired = phase == Phase.EntryBurn;
             var start = new FootprintIgnition(specs, s);
             var watch = Stopwatch.StartNew();
 
@@ -235,15 +349,26 @@ namespace LandingPoc
                 bool coasting = phase == Phase.Coast;
                 bool entryCrossing = coasting && previousEntryAltitude > cfg.EntryBurnAltitude &&
                     s.SeaLevelAltitude <= cfg.EntryBurnAltitude && s.Vz < 0 && s.SurfaceSpeed > cfg.EntryBurnSpeed;
+                entryRequired |= entryCrossing;
                 bool glideWindow = coasting && !entryCrossing && s.SeaLevelAltitude < cfg.EntryBurnAltitude;
-                bool rolling = glideWindow && result.GlideRollSeconds + 1e-8 < glide.RollSeconds;
+                bool rolling = glideWindow && glideRollElapsed + 1e-8 < glide.RollSeconds;
                 if (rolling != previouslyRolling) nextAero = 0;
                 previouslyRolling = rolling;
-                bool pitched = glideWindow && !rolling && cfg.CoastPitchAoaDegrees != 0;
+                glide.Pose(glideElapsed, glideRollElapsed, glideWindow ? cfg.CoastPitchAoaDegrees : 0,
+                    out double glideBank, out double pitchFraction);
+                bool pitched = pitchFraction > 0;
                 bool tiltedEntry = entryAir != null && (entryCrossing || phase == Phase.EntryBurn) && horizontal >= 1;
                 var currentAir = tiltedEntry ? entryAir : air;
-                if (!currentAir.Acceleration(s.SeaLevelAltitude, horizontal, s.Vz, s.Mass, pitched || tiltedEntry,
-                    out double aeroX, out double aeroUp, out double aeroCross, tiltedEntry ? 0 : glide.BankDegrees))
+                DirectGlideForecast direct = glideWindow ? glide.Direct : null;
+                GlideOffsets offsets = direct == null ? default :
+                    direct.Pose(result.Seconds, !cfg.IgnitionAltitudeBlocked(s.Height));
+                double aeroX, aeroUp, aeroCross;
+                bool aeroReady = direct != null
+                    ? air.Acceleration(s.SeaLevelAltitude, horizontal, s.Vz, s.Mass, false,
+                        out aeroX, out aeroUp, out aeroCross, direct: direct.Aero, offsets: offsets)
+                    : currentAir.AccelerationWithPitchFraction(s.SeaLevelAltitude, horizontal, s.Vz, s.Mass,
+                        tiltedEntry ? 1 : pitchFraction, tiltedEntry ? 0 : glideBank, out aeroX, out aeroUp, out aeroCross);
+                if (!aeroReady)
                 {
                     result.Status = "waiting_aero";
                     return result;
@@ -257,7 +382,7 @@ namespace LandingPoc
                 s.CoastDragRate = 0;
                 s.LateralThrustAcceleration = thrustX;
                 s.VerticalThrustAcceleration = thrustUp;
-                s.CrossThrustAcceleration = 0;
+                s.CrossThrustAcceleration = thrustCross;
                 s.LateralThrustDirection = Math.Sin(pitch);
                 s.AttitudeRateMeasured = false;
                 s.EngineThrustMeasured = false;
@@ -283,14 +408,22 @@ namespace LandingPoc
                     !(previousEntryAltitude > cfg.EntryBurnAltitude && s.SeaLevelAltitude <= cfg.EntryBurnAltitude);
                 if (coasting)
                 {
-                    s.AlignmentSeconds = rolling ? 0 : Math.Abs(cfg.CoastPitchAoaAt(s.SeaLevelAltitude)) / 20;
-                    if (!skipPlanning && !screenOnly && air.IsAtmospheric && result.Seconds >= nextAero)
+                    double alignmentFraction = glide.UsesMeasuredPose ? pitchFraction : rolling ? 0 : 1;
+                    s.AlignmentSeconds = direct != null ? Norm(offsets.Pitch, offsets.Yaw) / 20 :
+                        Math.Abs(cfg.CoastPitchAoaAt(s.SeaLevelAltitude) * alignmentFraction) / 20;
+                    if (!skipPlanning && !screenOnly && !unpowered && air.IsAtmospheric && result.Seconds >= nextAero)
                     {
                         double mass = s.Mass;
+                        double age = result.Seconds, height = s.Height;
                         s.AeroForecast = AeroCoastForecast.Integrate(s, cfg.Gravity,
                             (double h, double x, double z, out double sampleX, out double sampleUp) =>
-                                air.Acceleration(ground + h, x, z, mass, !rolling && cfg.CoastPitchAoaAt(ground + h) != 0,
-                                    out sampleX, out sampleUp, out _, glide.BankDegrees), 20);
+                                direct != null
+                                    ? air.Acceleration(ground + h, x, z, mass, false, out sampleX, out sampleUp, out _,
+                                        direct: direct.Aero, offsets: direct.Pose(age + (height - h) / Math.Max(1, -z),
+                                            !cfg.IgnitionAltitudeBlocked(h)))
+                                    : air.AccelerationWithPitchFraction(ground + h, x, z, mass,
+                                        cfg.CoastPitchAoaAt(ground + h) == 0 ? 0 : alignmentFraction, glideBank,
+                                        out sampleX, out sampleUp, out _), 20);
                         nextAero = result.Seconds + 1;
                         s.AeroForecastAge = 0;
                     }
@@ -307,7 +440,7 @@ namespace LandingPoc
                 if (entryCrossing && horizontal >= 1 && EntryTiltDegrees != 0)
                     s.AlignmentSeconds = Math.Max(s.AlignmentSeconds, Math.Abs(EntryTiltDegrees) / 30);
                 Command command;
-                if (skipPlanning || (screenOnly && coasting && !entryCrossing))
+                if (unpowered || skipPlanning || (screenOnly && coasting && !entryCrossing))
                 {
                     previousEntryAltitude = s.SeaLevelAltitude;
                     command = new Command { Phase = Phase.Coast };
@@ -322,7 +455,7 @@ namespace LandingPoc
 
                 start.Update(command, result.Seconds, ref s);
                 var bank = s.Running == 0 ? null : LiveGroup(s.Running);
-                double desiredX = 0, desiredUp = 0;
+                double desiredX = 0, desiredUp = 0, desiredCross = 0;
                 if (bank != null)
                 {
                     double x = command.X, up = command.Up;
@@ -341,18 +474,24 @@ namespace LandingPoc
                     double force = Math.Max(floor, Math.Min(ceiling, Norm(x, up)));
                     desiredX = force * Math.Sin(direction);
                     desiredUp = force * Math.Cos(direction);
+                    var baseline = new AttitudeVector(desiredX * headingX, desiredX * headingY, 0);
+                    var corrected = PoweredWaypointSteering.AddCorrection(command.Phase, baseline, correction, desiredUp,
+                        ceiling, horizontal, FinalTimeToContact(s, cfg));
+                    desiredCross = -headingY * corrected.X + headingX * corrected.Y;
+                    desiredX = headingX * corrected.X + headingY * corrected.Y;
                 }
                 // Approximate actuation between guidance samples. The cold
                 // start itself uses the captured per-engine spool times.
                 double response = Math.Min(1, dt / (bank == null ? 0.10 : 0.16));
                 thrustX += (desiredX - thrustX) * response;
                 thrustUp += (desiredUp - thrustUp) * response;
+                thrustCross += (desiredCross - thrustCross) * response;
                 pitch = Math.Atan2(thrustX, Math.Max(0.01, thrustUp));
                 s.UprightAngle = Math.Abs(pitch);
                 s.TerminalAlignmentSeconds = s.UprightAngle / (Math.PI / 6);
                 double alongAccel = thrustX + aeroX;
-                double ax = alongAccel * headingX - aeroCross * headingY;
-                double ay = alongAccel * headingY + aeroCross * headingX;
+                double ax = alongAccel * headingX - (aeroCross + thrustCross) * headingY;
+                double ay = alongAccel * headingY + (aeroCross + thrustCross) * headingX;
                 double az = thrustUp + aeroUp - cfg.Gravity;
                 double nextHeight = s.Height + dt * (s.Vz + 0.5 * dt * az);
                 double elapsed = nextHeight <= 0 ? dt * s.Height / Math.Max(1e-9, s.Height - nextHeight) : dt;
@@ -365,11 +504,19 @@ namespace LandingPoc
                 s.Height = nextHeight;
                 result.Seconds += elapsed;
                 s.AeroForecastAge += elapsed;
-                if (command.Phase == Phase.Coast && rolling) result.GlideRollSeconds += elapsed;
+                if (command.Phase == Phase.Coast && glideWindow)
+                {
+                    if (rolling)
+                    {
+                        glideRollElapsed += elapsed * glide.RollRateFraction(glideElapsed + elapsed / 2);
+                        result.GlideRollSeconds += elapsed;
+                    }
+                    glideElapsed += elapsed;
+                }
                 if (command.Phase == Phase.Coast && pitched) result.GlidePitchSeconds += elapsed;
                 if (bank != null)
                 {
-                    double acceleration = Norm(thrustX, thrustUp);
+                    double acceleration = Norm(Norm(thrustX, thrustCross), thrustUp);
                     if (command.Phase == Phase.EntryBurn)
                     {
                         result.EntrySeconds += elapsed;
@@ -384,10 +531,17 @@ namespace LandingPoc
                 }
                 if (nextHeight <= 0)
                 {
+                    if (unpowered)
+                    {
+                        result.HasPoint = true;
+                        result.Status = "unpowered";
+                        result.TouchdownMass = s.Mass;
+                        return result;
+                    }
                     if (screenOnly)
                     {
                         // The cheap pass ranks glide endpoints. It never certifies a landing.
-                        result.HasPoint = result.EntryCompleted;
+                        result.HasPoint = result.EntryCompleted || (returnOnly && !entryRequired);
                         result.Status = "screened";
                         result.TouchdownMass = s.Mass;
                         return result;

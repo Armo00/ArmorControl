@@ -18,19 +18,21 @@ namespace ArmorOverhaul.ArmorControl.Core
         private bool standaloneLoaded;
         private string lastStatus;
         private bool reportedEngineBayFailure;
+        private Action releaseRemoteControl;
 
         internal bool Active => !ReferenceEquals(ship, null);
 
-        internal void Initialize(GameObject host, double defaultMaxG)
+        internal void Initialize(GameObject host, double defaultMaxG, Action releaseControl)
         {
             if (pilot != null) return;
             pilot = host.AddComponent<KspLanding>();
             pilot.SetThrustLimit(defaultMaxG * Settings.G0);
-            pilot.NativeStart = source => Start(FlightGlobals.ActiveVessel, source);
-            pilot.NativeStop = () => Stop("Recovery stopped");
+            releaseRemoteControl = releaseControl;
             foreach (AssemblyLoader.LoadedAssembly loaded in AssemblyLoader.loadedAssemblies)
                 if (loaded.assembly?.GetName().Name == "KSP_Landing_Assist")
                     standaloneLoaded = true;
+            if (!standaloneLoaded)
+                pilot.BindGameWindow(source => Start(FlightGlobals.ActiveVessel, source), () => Stop("Recovery stopped"));
         }
 
         private string CheckStart(Vessel vessel)
@@ -89,6 +91,7 @@ namespace ArmorOverhaul.ArmorControl.Core
                 else pilot.EngageEmbedded();
                 if (!pilot.IsIdle)
                 {
+                    releaseRemoteControl();
                     lastStatus = null;
                     return null;
                 }
@@ -209,7 +212,8 @@ namespace ArmorOverhaul.ArmorControl.Core
                 CanStartTargeted = !active && reason == null && KspLanding.HasTargetedWaypoint(vessel),
                 Targeted = active ? pilot.TargetedReadback : null,
                 Status = active ? pilot.CurrentPhase : vessel.id == lastVessel ? lastStatus : null,
-                Reason = reason, Flight = active ? pilot.FlightReadback : null, EngineBay = bay
+                Reason = reason, Flight = active ? pilot.FlightReadback : null, EngineBay = bay,
+                LandingResult = pilot.LastLandingFor(vessel)
             };
             snapshot.SuborbitalActive = active;
             snapshot.SuborbitalController = active ? "ArmorControl" : null;

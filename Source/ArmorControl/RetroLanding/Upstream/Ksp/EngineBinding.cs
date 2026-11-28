@@ -73,6 +73,12 @@ namespace KspRetroLanding
 
         internal bool ThrustEstablished => Burning && Engine.finalThrust >= 0.9 * Min;
 
+        private bool CannotRelight => (ignitions != null && Ignitions == 0) ||
+            (!Engine.allowRestart && (EverArmed || Engine.engineShutdown));
+
+        internal bool ShowInEngineBay => !CannotRelight || Burning || RfCombusting == true ||
+            (Issued && !Faulted && !double.IsNaN(RequestedAt));
+
         public double Stability
         {
             get

@@ -44,6 +44,7 @@ namespace LandingPoc
         public double Min, Max;
         internal double RadiusSquared, RadialSum, Lead, Balance, TrimOffset, SpecificImpulse;
         private double mountX, mountY;
+        private bool hasMeasuredMount;
         internal int StartsRemaining;
         internal bool HasGimbal, ContainsUnusableEngine, QuantifiedControl;
         internal Torque MinimumMoment, MaximumMoment, MinimumAuthority, MaximumAuthority;
@@ -56,6 +57,7 @@ namespace LandingPoc
                 Mask = Mask | bit, Count = Count + 1, Min = Min + engine.Min, Max = Max + engine.Max,
                 RadiusSquared = Math.Max(RadiusSquared, mount.RingSquared), RadialSum = RadialSum + mount.RingSquared,
                 mountX = mountX + mount.X, mountY = mountY + mount.Y,
+                hasMeasuredMount = hasMeasuredMount || engine.HasMount,
                 MinimumMoment = MinimumMoment + engine.Moment * engine.Min,
                 MaximumMoment = MaximumMoment + engine.Moment * engine.Max,
                 MinimumAuthority = MinimumAuthority + engine.Authority * engine.Min,
@@ -108,6 +110,8 @@ namespace LandingPoc
         }
 
         private double InstallationOffsetSquared => (mountX * mountX + mountY * mountY) / Math.Max(1, Count * Count);
+
+        internal bool CenteredSingle => Count == 1 && hasMeasuredMount && CenteredInstallation;
 
         internal bool CenteredInstallation
         {

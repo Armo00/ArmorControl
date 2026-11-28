@@ -190,7 +190,9 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal static readonly RuntimeMetrics Empty = new RuntimeMetrics(0, 0, 0, 0, 0, 0);
 
         internal RuntimeMetrics(long fastSamples, double fastAverageMs, double fastMaximumMs,
-            long regularSamples, double regularAverageMs, double regularMaximumMs)
+            long regularSamples, double regularAverageMs, double regularMaximumMs,
+            long structureSamples = 0, double structureAverageMs = 0, double structureMaximumMs = 0,
+            double regularCycleAverageMs = 0, double regularCycleMaximumMs = 0)
         {
             FastSamples = fastSamples;
             FastAverageMs = fastAverageMs;
@@ -198,6 +200,11 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             RegularSamples = regularSamples;
             RegularAverageMs = regularAverageMs;
             RegularMaximumMs = regularMaximumMs;
+            StructureSamples = structureSamples;
+            StructureAverageMs = structureAverageMs;
+            StructureMaximumMs = structureMaximumMs;
+            RegularCycleAverageMs = regularCycleAverageMs;
+            RegularCycleMaximumMs = regularCycleMaximumMs;
         }
 
         internal long FastSamples { get; private set; }
@@ -206,6 +213,11 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal long RegularSamples { get; private set; }
         internal double RegularAverageMs { get; private set; }
         internal double RegularMaximumMs { get; private set; }
+        internal long StructureSamples { get; private set; }
+        internal double StructureAverageMs { get; private set; }
+        internal double StructureMaximumMs { get; private set; }
+        internal double RegularCycleAverageMs { get; private set; }
+        internal double RegularCycleMaximumMs { get; private set; }
     }
 
     internal sealed class VesselStructureSnapshot
@@ -288,14 +300,45 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal string EvaUnavailableReason { get; private set; }
     }
 
+    internal sealed class RealFuelsSnapshot
+    {
+        internal int? IgnitionsRemaining;
+        internal bool? IgnitionsUnlimited;
+        internal string PropellantStatus;
+        internal double? ResidualFraction;
+        internal bool? FeedPressureOk;
+        internal bool? Combusting;
+        internal double? UllageProbability;
+    }
+
+    internal sealed class RecoveryEngineSnapshot
+    {
+        internal uint PartId;
+        internal int ModuleIndex;
+        internal double ThrustKn = double.NaN;
+        internal string Name, State;
+        internal RealFuelsSnapshot RealFuels;
+    }
+
     internal sealed class EngineSnapshot
     {
         internal EngineSnapshot(int moduleIndex, string engineId, string name, bool ignited, bool canActivate,
-            bool canShutdown, double thrustLimit, int gimbalModuleIndex, bool gimbalEnabled)
+            bool canShutdown, double thrustLimit, int gimbalModuleIndex, bool gimbalEnabled,
+            double currentThrust = 0, double currentThrottle = 0, bool flameout = false,
+            bool operational = false, bool enabled = true, string status = null, string statusDetail = null,
+            double currentIsp = 0, RealFuelsSnapshot realFuels = null)
         {
             ModuleIndex = moduleIndex; EngineId = engineId; Name = name; Ignited = ignited;
             CanActivate = canActivate; CanShutdown = canShutdown; ThrustLimit = thrustLimit;
             GimbalModuleIndex = gimbalModuleIndex; GimbalEnabled = gimbalEnabled;
+            // Disabled multi-mode modules can retain their last computed output.
+            CurrentThrust = enabled ? Core.EngineOperatingState.Nonnegative(currentThrust) : 0;
+            CurrentThrottle = enabled ? Math.Min(1, Core.EngineOperatingState.Nonnegative(currentThrottle)) : 0;
+            Flameout = flameout; Operational = operational; Enabled = enabled;
+            Status = status; StatusDetail = statusDetail;
+            OperatingState = Core.EngineOperatingState.Classify(enabled, ignited, flameout, operational, CurrentThrust);
+            CurrentIsp = enabled ? Core.EngineOperatingState.Nonnegative(currentIsp) : 0;
+            RealFuels = realFuels;
         }
         internal int ModuleIndex { get; private set; }
         internal string EngineId { get; private set; }
@@ -306,6 +349,30 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal double ThrustLimit { get; private set; }
         internal int GimbalModuleIndex { get; private set; }
         internal bool GimbalEnabled { get; private set; }
+        internal double CurrentThrust { get; private set; }
+        internal double CurrentThrottle { get; private set; }
+        internal double CurrentIsp { get; private set; }
+        internal RealFuelsSnapshot RealFuels { get; private set; }
+        internal bool Flameout { get; private set; }
+        internal bool Operational { get; private set; }
+        internal bool Enabled { get; private set; }
+        internal string OperatingState { get; private set; }
+        internal string Status { get; private set; }
+        internal string StatusDetail { get; private set; }
+    }
+
+    internal sealed class TvcControlSnapshot
+    {
+        internal TvcControlSnapshot(int moduleIndex, string kind, string name, double limit, bool enabled, bool available, int gimbalCount)
+        { ModuleIndex = moduleIndex; Kind = kind; Name = name; Limit = Core.EngineOperatingState.Nonnegative(limit);
+            Enabled = enabled; Available = available; GimbalCount = gimbalCount; }
+        internal int ModuleIndex { get; private set; }
+        internal string Kind { get; private set; }
+        internal string Name { get; private set; }
+        internal double Limit { get; private set; }
+        internal bool Enabled { get; private set; }
+        internal bool Available { get; private set; }
+        internal int GimbalCount { get; private set; }
     }
 
     internal sealed class PartToggleSnapshot
@@ -367,7 +434,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal PartSnapshot(uint id, uint? parentId, string name, string title, int stage, double mass,
             double temperature, double maximumTemperature, double skinTemperature, double maximumSkinTemperature,
             ResourceSnapshot[] resources, string[] modules, EngineSnapshot[] engines, PartToggleSnapshot[] toggles,
-            PartActionSnapshot[] actions)
+            PartActionSnapshot[] actions, TvcControlSnapshot[] tvcControls = null)
         {
             Id = id; ParentId = parentId; Name = name; Title = title; Stage = stage; Mass = mass;
             Temperature = temperature; MaximumTemperature = maximumTemperature;
@@ -375,6 +442,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             Resources = resources ?? new ResourceSnapshot[0]; Modules = modules ?? new string[0];
             Engines = engines ?? new EngineSnapshot[0]; Toggles = toggles ?? new PartToggleSnapshot[0];
             Actions = actions ?? new PartActionSnapshot[0];
+            TvcControls = tvcControls ?? new TvcControlSnapshot[0];
         }
         internal uint Id { get; private set; }
         internal uint? ParentId { get; private set; }
@@ -391,6 +459,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal EngineSnapshot[] Engines { get; private set; }
         internal PartToggleSnapshot[] Toggles { get; private set; }
         internal PartActionSnapshot[] Actions { get; private set; }
+        internal TvcControlSnapshot[] TvcControls { get; private set; }
     }
 
     internal sealed class ResourceSnapshot
@@ -522,12 +591,6 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal double SmartAssSurfacePitch, SmartAssSurfaceYaw, SmartAssSurfaceRoll;
         internal double SmartAssVelocityPitch, SmartAssVelocityYaw, SmartAssVelocityRoll;
         internal double SmartAssRoll;
-        internal RetroLandingSnapshot RetroLanding;
-        internal string SuborbitalPhase, SuborbitalAirSource, SuborbitalController, SuborbitalWaitReason;
-        internal bool SuborbitalActive;
-        internal int SuborbitalEngineCount, SuborbitalBankChanges;
-        internal double SuborbitalDrag = double.NaN;
-        internal double SuborbitalThrottle = double.NaN;
         internal bool LandingEnabled;
         internal bool LandingAtTarget;
         internal bool LandingPredictionReady;
@@ -547,7 +610,21 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal double LandingPredictedLatitude;
         internal double LandingPredictedLongitude;
         internal double LandingPredictedAltitude;
-        internal double LandingPredictionTargetDistance;
+        internal double LandingPredictionTargetDistance = double.NaN;
+        internal double LandingPredictionTargetBearing = double.NaN;
+        internal string RecoverySurfaceState;
+        internal RetroLandingSnapshot RetroLanding;
+        internal RecoveryEngineSnapshot[] RecoveryEngines;
+        internal string KosRecoveryTargetKind;
+        internal string SuborbitalPhase, SuborbitalAirSource, SuborbitalController, SuborbitalWaitReason;
+        internal bool SuborbitalActive;
+        internal int SuborbitalEngineCount, SuborbitalBankChanges;
+        internal double SuborbitalDrag = double.NaN;
+        internal double SuborbitalThrottle = double.NaN;
+        internal string KosRecoveryTargetSource, KosRecoveryReferenceSource;
+        internal double KosRecoveryLatitude = double.NaN, KosRecoveryLongitude = double.NaN;
+        internal double KosRecoveryReferenceLatitude = double.NaN, KosRecoveryReferenceLongitude = double.NaN;
+        internal double KosRecoveryMiss = double.NaN, KosRecoveryBearing = double.NaN;
         internal double LandingPredictionMaxDrag;
         internal double LandingPredictionDeltaV;
         internal double LandingPredictionTimeToLand;
@@ -689,7 +766,10 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal string PathStatus;
         internal int SurfaceMapVersion;
         internal double BodyRadius;
-        internal double ImpactTargetDistance;
+        internal double ImpactTargetDistance = double.NaN;
+        internal double TargetImpactBearing = double.NaN;
+        internal bool TargetOnVesselBody;
+        internal string ImpactBody;
         internal bool Available;
         internal string Version;
         internal string Status;

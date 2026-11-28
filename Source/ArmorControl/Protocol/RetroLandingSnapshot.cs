@@ -14,7 +14,14 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal string Status;
         internal string Reason;
         internal RetroLandingFlight? Flight;
+        internal RetroLandingResult LandingResult;
         internal RetroEngineBaySnapshot EngineBay;
+    }
+
+    internal sealed class RetroLandingResult
+    {
+        internal string Waypoint, Settling;
+        internal double Ut, Latitude, Longitude, MissDistance, MissEast, MissNorth;
     }
 
     internal sealed class RetroTargetedSnapshot
@@ -47,7 +54,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
     internal sealed class RetroEngineBaySnapshot
     {
         internal RetroEngineSnapshot[] Engines;
-        internal Vector2 Center, ThrustCenter;
+        internal Vector2 Center, ThrustCenter, MassCenter;
         internal float Radius, Thrust;
         internal int Producing, Commanded;
     }

@@ -26,6 +26,8 @@ namespace ArmorOverhaul.ArmorControl
         private readonly RetroLandingControl suborbital = new RetroLandingControl();
         private VesselImageRenderer vesselImageRenderer;
         private MapFlightSampler mapSampler;
+        private KosTerminalReader kosTerminal;
+        private float nextKosCapture;
         private float nextMapWarning;
         private ArmorControlServer server;
         private ArmorControlSettings settings;
@@ -58,6 +60,8 @@ namespace ArmorOverhaul.ArmorControl
         private int structurePartCount = -1;
         private int structureCrewCount = -1;
         private float nextStructureRefresh;
+        private long structureCaptureTicks, structureCaptureMaximumTicks, structureCaptureSamples;
+        private long regularCycleTicks, regularCycleMaximumTicks;
         private int vesselVisualStateHash;
         private bool vesselVisualStateKnown;
         private MechJebModuleFlightRecorder recorderSource;
@@ -87,7 +91,6 @@ namespace ArmorOverhaul.ArmorControl
         private float remotePitch;
         private float remoteYaw;
         private float remoteRoll;
-        private float remoteThrottle;
         private TargetCatalogEntry[] targetCatalog = new TargetCatalogEntry[0];
         private float nextTargetCatalogRefresh;
 
@@ -102,6 +105,7 @@ namespace ArmorOverhaul.ArmorControl
             instance = this;
             vesselImageRenderer = new VesselImageRenderer(bridge);
             mapSampler = new MapFlightSampler(bridge.Map);
+            kosTerminal = new KosTerminalReader();
             DontDestroyOnLoad(gameObject);
             bridge.CommandHandler = ExecuteCommand;
 
@@ -171,8 +175,21 @@ namespace ArmorOverhaul.ArmorControl
             }
 
             if (settings != null && settings.Enabled && HighLogic.LoadedSceneIsFlight && FlightGlobals.ready)
-                suborbital.Initialize(gameObject, 5);
+                suborbital.Initialize(gameObject, settings.RecoveryLandingMaxG, ReleaseRemoteControl);
             bridge.DrainCommands(64);
+            if (server != null && kosTerminal.Available && Time.realtimeSinceStartup >= nextKosCapture)
+            {
+                nextKosCapture = Time.realtimeSinceStartup + 0.25f;
+                if (server.HasKosSubscribers)
+                {
+                    try { server.PublishKos(kosTerminal.Capture(HighLogic.LoadedSceneIsFlight ? FlightGlobals.ActiveVessel : null)); }
+                    catch (Exception exception)
+                    {
+                        nextKosCapture = Time.realtimeSinceStartup + 5f;
+                        Debug.LogWarning(LogPrefix + "kOS terminal capture failed: " + exception.GetBaseException().Message);
+                    }
+                }
+            }
             UpdateRemoteControlExpiry();
             UpdatePorkchop();
             if (settings != null && settings.Enabled && mapSampler != null)
@@ -195,6 +212,9 @@ namespace ArmorOverhaul.ArmorControl
                 RefreshFlightRecorder();
                 bridge.PublishFlightPanel(CaptureFlightPanel());
                 bridge.PublishAutomation(CaptureAutomation());
+                long cycle = Stopwatch.GetTimestamp() - started;
+                regularCycleTicks += cycle;
+                regularCycleMaximumTicks = Math.Max(regularCycleMaximumTicks, cycle);
             }
 
             if (settings != null && settings.Enabled && Time.realtimeSinceStartup >= nextMetricsPublish)
@@ -202,7 +222,9 @@ namespace ArmorOverhaul.ArmorControl
                 nextMetricsPublish = Time.realtimeSinceStartup + 1f;
                 bridge.PublishMetrics(new RuntimeMetrics(
                     fastCaptureSamples, AverageMilliseconds(fastCaptureTicks, fastCaptureSamples), Milliseconds(fastCaptureMaximumTicks),
-                    regularCaptureSamples, AverageMilliseconds(regularCaptureTicks, regularCaptureSamples), Milliseconds(regularCaptureMaximumTicks)));
+                    regularCaptureSamples, AverageMilliseconds(regularCaptureTicks, regularCaptureSamples), Milliseconds(regularCaptureMaximumTicks),
+                    structureCaptureSamples, AverageMilliseconds(structureCaptureTicks, structureCaptureSamples), Milliseconds(structureCaptureMaximumTicks),
+                    AverageMilliseconds(regularCycleTicks, regularCaptureSamples), Milliseconds(regularCycleMaximumTicks)));
             }
 
             if (server == null || Time.realtimeSinceStartup < nextStatusLog)
@@ -223,7 +245,7 @@ namespace ArmorOverhaul.ArmorControl
             ArmorControlServer candidate = null;
             try
             {
-                candidate = new ArmorControlServer(settings.BindAddress, settings.Port, webRoot, bridge, settings.AccessToken, settings.Language);
+                candidate = new ArmorControlServer(settings.BindAddress, settings.Port, webRoot, bridge, settings.AccessToken, settings.Language, kosTerminal.Available);
                 candidate.Start();
                 server = candidate;
                 serverStatus = "Server running";
@@ -558,6 +580,16 @@ namespace ArmorOverhaul.ArmorControl
             structureVesselId = vesselId;
             structurePartCount = partCount;
             structureCrewCount = crewCount;
+            long started = Stopwatch.GetTimestamp();
+            CaptureVesselStructure(vessel, vesselId, partCount, crewCount);
+            long elapsed = Stopwatch.GetTimestamp() - started;
+            structureCaptureTicks += elapsed;
+            structureCaptureMaximumTicks = Math.Max(structureCaptureMaximumTicks, elapsed);
+            structureCaptureSamples++;
+        }
+
+        private void CaptureVesselStructure(Vessel vessel, string vesselId, int partCount, int crewCount)
+        {
             long revision = Interlocked.Increment(ref structureRevision);
             if (vessel == null)
             {
@@ -597,20 +629,13 @@ namespace ArmorOverhaul.ArmorControl
                     }
                 }
 
-                var modules = new List<string>();
+                var layout = PartModuleLayout.For(part);
                 var engines = new List<EngineSnapshot>();
                 var toggles = new List<PartToggleSnapshot>();
                 var actions = new List<PartActionSnapshot>();
                 if (part.Modules != null)
                 {
-                    var gimbals = new List<int>();
-                    for (int moduleIndex = 0; moduleIndex < part.Modules.Count; moduleIndex++)
-                    {
-                        PartModule module = part.Modules[moduleIndex];
-                        if (module == null) continue;
-                        modules.Add(module.moduleName);
-                        if (module is ModuleGimbal) gimbals.Add(moduleIndex);
-                    }
+                    var gimbals = layout.Gimbals;
                     int engineOrdinal = 0;
                     for (int moduleIndex = 0; moduleIndex < part.Modules.Count; moduleIndex++)
                     {
@@ -619,21 +644,27 @@ namespace ArmorOverhaul.ArmorControl
                         ModuleEngines engine = module as ModuleEngines;
                         if (engine != null)
                         {
-                            int gimbalIndex = engineOrdinal < gimbals.Count ? gimbals[engineOrdinal] : (gimbals.Count == 1 ? gimbals[0] : -1);
+                            int gimbalIndex = engineOrdinal < gimbals.Length ? gimbals[engineOrdinal] : (gimbals.Length == 1 ? gimbals[0] : -1);
                             ModuleGimbal gimbal = gimbalIndex >= 0 ? part.Modules[gimbalIndex] as ModuleGimbal : null;
                             engines.Add(new EngineSnapshot(moduleIndex, engine.engineID,
                                 string.IsNullOrEmpty(engine.engineName) ? engine.engineID : engine.engineName,
-                                engine.EngineIgnited, !engine.EngineIgnited,
+                                engine.EngineIgnited, !engine.EngineIgnited && engine.isEnabled
+                                    && (engine.allowRestart || !engine.engineShutdown)
+                                    && (engine.shieldedCanActivate || !part.ShieldedFromAirstream),
                                 engine.allowShutdown && engine.EngineIgnited, engine.thrustPercentage,
-                                gimbalIndex, gimbal != null && !gimbal.gimbalLock));
+                                gimbalIndex, gimbal != null && !gimbal.gimbalLock,
+                                engine.finalThrust, engine.currentThrottle, engine.flameout,
+                                engine.isOperational, engine.isEnabled, engine.status, engine.statusL2, engine.realIsp,
+                                RealFuelsReadout.Capture(engine, CheatOptions.InfinitePropellant)));
                             unchecked
                             {
                                 visualStateHash = visualStateHash * 31 + (int)part.flightID;
                                 visualStateHash = visualStateHash * 31 + (engine.EngineIgnited ? 1 : 0);
+                                visualStateHash = visualStateHash * 31 + (EngineOperatingState.ProducingThrust(engine.isEnabled, engine.finalThrust) ? 1 : 0);
                                 visualStateHash = visualStateHash * 31 + Mathf.RoundToInt(engine.thrustPercentage);
                                 visualStateHash = visualStateHash * 31 + (gimbal != null && !gimbal.gimbalLock ? 1 : 0);
                             }
-                            activeVisuals |= engine.EngineIgnited;
+                            activeVisuals |= engine.EngineIgnited || EngineOperatingState.ProducingThrust(engine.isEnabled, engine.finalThrust);
                             engineOrdinal++;
                         }
                         ModuleLight light = module as ModuleLight;
@@ -680,10 +711,10 @@ namespace ArmorOverhaul.ArmorControl
                     part.skinTemperature,
                     part.skinMaxTemp,
                     resources.ToArray(),
-                    modules.ToArray(),
+                    layout.Names,
                     engines.ToArray(),
                     toggles.ToArray(),
-                    actions.ToArray()));
+                    actions.ToArray(), PartTvcControls.Capture(part, layout)));
             }
 
             if (!vesselVisualStateKnown || vesselVisualStateHash != visualStateHash)
@@ -1050,6 +1081,8 @@ namespace ArmorOverhaul.ArmorControl
             return snapshot;
         }
 
+        private readonly RecoveryEngineInventory recoveryInventory = new RecoveryEngineInventory();
+
         private AutomationSnapshot CaptureAutomation()
         {
             var snapshot = new AutomationSnapshot { Sequence = Interlocked.Increment(ref automationSequence) };
@@ -1059,8 +1092,36 @@ namespace ArmorOverhaul.ArmorControl
             catch (Exception exception) { Debug.LogWarning(LogPrefix + "orbit geometry unavailable: " + exception.Message); }
             if (vessel == null) return snapshot;
             snapshot.VesselId = vessel.id.ToString("N");
-            suborbital.Report(vessel, snapshot);
             ITargetable target = FlightGlobals.fetch == null ? null : FlightGlobals.fetch.VesselTarget;
+            snapshot.RecoveryEngines = recoveryInventory.Capture(vessel);
+            suborbital.Report(vessel, snapshot);
+            if (snapshot.RecoveryEngines != null)
+            {
+                try
+                {
+                    var site = kosTerminal.ReadRecoveryTarget(vessel, out var reference);
+                    if (site != null)
+                    {
+                        snapshot.KosRecoveryTargetKind = site.Kind;
+                        snapshot.KosRecoveryTargetSource = site.Source;
+                        snapshot.KosRecoveryLatitude = site.Latitude;
+                        snapshot.KosRecoveryLongitude = site.Longitude;
+                    }
+                    if (reference != null)
+                    {
+                        snapshot.KosRecoveryReferenceLatitude = reference.Latitude;
+                        snapshot.KosRecoveryReferenceSource = reference.Source;
+                        snapshot.KosRecoveryReferenceLongitude = reference.Longitude;
+                        var path = snapshot.Trajectory;
+                        if (path.Available && path.ImpactAvailable && path.ImpactBody == vessel.mainBody.bodyName && path.TimeToImpact >= 0)
+                            MapGeometry.ImpactOffset(vessel.mainBody.Radius, reference.Latitude, reference.Longitude,
+                                path.ImpactLatitude, path.ImpactLongitude, out snapshot.KosRecoveryMiss, out snapshot.KosRecoveryBearing);
+                    }
+                }
+                catch (TargetInvocationException) { /* A kOS processor can disappear on staging. */ }
+            }
+            snapshot.RecoverySurfaceState = vessel.situation == Vessel.Situations.PRELAUNCH ? "Prelaunch"
+                : vessel.Splashed ? "Splashed" : vessel.Landed ? "Landed" : "Airborne";
             snapshot.TargetName = target == null ? null : target.GetName();
             snapshot.TargetKind = TargetKind(target);
             if (Time.realtimeSinceStartup >= nextTargetCatalogRefresh)
@@ -1231,13 +1292,13 @@ namespace ArmorOverhaul.ArmorControl
                         snapshot.LandingPredictionDeltaV = prediction.deltaVExpended;
                         snapshot.LandingPredictionTimeToLand = Math.Max(0, prediction.endUT - Planetarium.GetUniversalTime());
                         snapshot.LandingPredictionAerobrake = prediction.aeroBrake;
-                        if (targetController != null && targetController.PositionTargetExists && prediction.body != null)
+                        if (landing.PredictionReady && prediction.outcome == ReentrySimulation.Outcome.LANDED
+                            && targetController != null && targetController.PositionTargetExists
+                            && prediction.body != null && prediction.body == targetController.targetBody)
                         {
-                            Vector3d predictedPosition = prediction.body.GetWorldSurfacePosition(
-                                prediction.endPosition.latitude, prediction.endPosition.longitude, 0) - prediction.body.position;
-                            Vector3d targetPosition = prediction.body.GetWorldSurfacePosition(
-                                targetController.targetLatitude, targetController.targetLongitude, 0) - prediction.body.position;
-                            snapshot.LandingPredictionTargetDistance = Vector3d.Distance(predictedPosition, targetPosition);
+                            MapGeometry.ImpactOffset(prediction.body.Radius, targetController.targetLatitude,
+                                targetController.targetLongitude, prediction.endPosition.latitude, prediction.endPosition.longitude,
+                                out snapshot.LandingPredictionTargetDistance, out snapshot.LandingPredictionTargetBearing);
                         }
                         if (prediction.aeroBrake)
                         {
@@ -1416,8 +1477,40 @@ namespace ArmorOverhaul.ArmorControl
             return entries.ToArray();
         }
 
+        // In-process entry for local KSP plugins. Commands use the same FIFO and
+        // acknowledgement as WebSocket clients, including the normal control locks.
+        public static string ReadLocalTelemetry(string kind)
+        {
+            var addon = instance;
+            if (addon == null || addon.settings == null || !addon.settings.Enabled) return null;
+            switch (kind)
+            {
+                case "fast": return WireProtocol.Telemetry(addon.bridge.LatestSnapshot);
+                case "regular": return WireProtocol.RegularTelemetry(addon.bridge.LatestRegularSnapshot);
+                case "automation": return WireProtocol.Automation(addon.bridge.LatestAutomation);
+                case "panel": return WireProtocol.FlightPanel(addon.bridge.LatestFlightPanel);
+                case "kos": return addon.kosTerminal.Available ? addon.kosTerminal.Capture(HighLogic.LoadedSceneIsFlight ? FlightGlobals.ActiveVessel : null) : null;
+                default: return null;
+            }
+        }
+
+        public static bool QueueLocalCommand(string json, Action<string> acknowledge)
+        {
+            var addon = instance;
+            IncomingMessage message;
+            if (addon == null || addon.settings == null || !addon.settings.Enabled || acknowledge == null ||
+                !WireProtocol.TryParseIncoming(json, out message) || message.Type != "command" ||
+                string.IsNullOrEmpty(message.CommandId) || string.IsNullOrEmpty(message.Name)) return false;
+            addon.bridge.Enqueue("local-ksp", message, result => acknowledge(WireProtocol.Ack(result)));
+            return true;
+        }
+
         private CommandExecution ExecuteCommand(IncomingMessage message)
         {
+            string expectedVessel = WireProtocol.ReadString(message.RawJson, "expectedVesselId");
+            if (!string.IsNullOrEmpty(expectedVessel) && (!HighLogic.LoadedSceneIsFlight ||
+                FlightGlobals.ActiveVessel == null || FlightGlobals.ActiveVessel.id.ToString("N") != expectedVessel))
+                return CommandFailure("vessel_changed", "The active vessel changed");
             if (string.Equals(message.Name, "server.language.set", StringComparison.Ordinal))
                 return SelectLanguage(WireProtocol.ReadString(message.RawJson, "language"));
             if (string.Equals(message.Name, "game.quicksave.load", StringComparison.Ordinal))
@@ -1427,9 +1520,6 @@ namespace ArmorOverhaul.ArmorControl
                 return CommandFailure("not_in_flight", "Command requires an active vessel in the Flight scene.");
 
             Vessel vessel = FlightGlobals.ActiveVessel;
-            string expectedVessel = WireProtocol.ReadString(message.RawJson, "expectedVesselId");
-            if (!string.IsNullOrEmpty(expectedVessel) && vessel.id.ToString("N") != expectedVessel)
-                return CommandFailure("vessel_changed", "The active vessel changed");
             MechJebCore core = null;
             if (message.Name.StartsWith("mechjeb.", StringComparison.Ordinal))
             {
@@ -1450,7 +1540,6 @@ namespace ArmorOverhaul.ArmorControl
                     if (message.Name == "recovery.retro.vessel.start") targetSource = LandingTargetSource.LandedVessel;
                     string problem = suborbital.Start(vessel, targetSource, WireProtocol.ReadString(message.RawJson, "expectedTargetVesselId"));
                     if (problem != null) return CommandFailure("recovery_unavailable", problem);
-                    ReleaseRemoteControl(false);
                     return CommandSuccess("Retro Landing started.");
                 case "recovery.suborbital.stop":
                 case "recovery.retro.stop":
@@ -1477,8 +1566,14 @@ namespace ArmorOverhaul.ArmorControl
                         ModuleEngines engine = FindPartModule<ModuleEngines>(part, message);
                         if (engine == null) return CommandFailure("module_unavailable", "The selected engine is no longer available.");
                         bool enabled = WireProtocol.ReadBool(message.RawJson, "enabled", engine.EngineIgnited);
+                        if (!engine.isEnabled) return CommandFailure("engine_disabled", "This engine mode is inactive.");
+                        if (engine.EngineIgnited == enabled) return CommandSuccess("Engine already in the requested state.");
                         if (enabled)
                         {
+                            if (!engine.allowRestart && engine.engineShutdown)
+                                return CommandFailure("engine_restart_disabled", "This engine cannot be restarted.");
+                            if (!engine.shieldedCanActivate && part.ShieldedFromAirstream)
+                                return CommandFailure("engine_shielded", "This engine cannot activate while shielded.");
                             engine.Activate();
                         }
                         else
@@ -1487,6 +1582,9 @@ namespace ArmorOverhaul.ArmorControl
                                 return CommandFailure("engine_shutdown_disabled", "This engine cannot be shut down.");
                             engine.Shutdown();
                         }
+                        if (engine.EngineIgnited != enabled)
+                            return CommandFailure("engine_rejected", "The engine rejected the activation change. Check its in-game status.");
+                        nextStructureRefresh = 0;
                         return CommandSuccess("Engine " + (enabled ? "activated." : "shut down."));
                     }
                 case "vessel.part.engine.setThrustLimit":
@@ -1501,13 +1599,27 @@ namespace ArmorOverhaul.ArmorControl
                         return CommandSuccess("Engine thrust limit set to " + percent.ToString("0.#") + " percent.");
                     }
                 case "vessel.part.gimbal.set":
+                case "vessel.part.gimbal.setLimit":
                     {
                         Part part = FindActivePart(vessel, message);
-                        ModuleGimbal gimbal = part == null ? null : FindPartModule<ModuleGimbal>(part, message);
-                        if (gimbal == null) return CommandFailure("module_unavailable", "The selected gimbal is no longer available.");
-                        bool enabled = WireProtocol.ReadBool(message.RawJson, "enabled", !gimbal.gimbalLock);
-                        gimbal.gimbalLock = !enabled;
-                        return CommandSuccess("Engine gimbal " + (enabled ? "enabled." : "locked."));
+                        double index = WireProtocol.ReadDouble(message.RawJson, "moduleIndex", -1);
+                        if (!IsFinite(index) || index < 0 || index > int.MaxValue || index != Math.Floor(index))
+                            return CommandFailure("invalid_parameter", "The selected TVC controller is no longer available.");
+                        double? percent = null;
+                        bool? enabled = null;
+                        if (message.Name == "vessel.part.gimbal.setLimit")
+                            percent = WireProtocol.ReadDouble(message.RawJson, "percent", double.NaN);
+                        else
+                        {
+                            bool value = WireProtocol.ReadBool(message.RawJson, "enabled", false);
+                            if (value != WireProtocol.ReadBool(message.RawJson, "enabled", true))
+                                return CommandFailure("invalid_parameter", "TVC enabled state must be true or false.");
+                            enabled = value;
+                        }
+                        string error;
+                        if (!PartTvcControls.TrySet(part, (int)index, percent, enabled, out error))
+                            return CommandFailure("tvc_control_failed", error);
+                        return CommandSuccess("TVC updated.");
                     }
                 case "vessel.part.light.set":
                     {
@@ -1733,7 +1845,8 @@ namespace ArmorOverhaul.ArmorControl
                     core.GetComputerModule<MechJebModuleTargetController>().SetPositionTarget(vessel.mainBody, latitude, longitude);
                     return CommandSuccess("MechJeb surface target updated.");
                 case "mechjeb.landing.stop":
-                    core.GetComputerModule<MechJebModuleLandingAutopilot>().StopLanding();
+                    var landingToStop = core.GetComputerModule<MechJebModuleLandingAutopilot>();
+                    if (landingToStop?.enabled == true) landingToStop.StopLanding();
                     return CommandSuccess("MechJeb landing autopilot stopped.");
                 case "mechjeb.docking.configure":
                 case "mechjeb.docking.start":
@@ -2037,21 +2150,24 @@ namespace ArmorOverhaul.ArmorControl
                     return CommandSuccess("Antennas toggled.");
                 case "vessel.control.set":
                     if (suborbital.Active) return CommandFailure("recovery_active", "Retro Landing has flight control.");
+                    // Binding releases the previous vessel and clears its inputs. Bind before
+                    // assigning this command so the first packet is not silently discarded.
+                    AttachRemoteControl(vessel);
                     remotePitch = Mathf.Clamp((float)WireProtocol.ReadDouble(message.RawJson, "pitch", 0), -1f, 1f);
                     remoteYaw = Mathf.Clamp((float)WireProtocol.ReadDouble(message.RawJson, "yaw", 0), -1f, 1f);
                     remoteRoll = Mathf.Clamp((float)WireProtocol.ReadDouble(message.RawJson, "roll", 0), -1f, 1f);
-                    bool mechJebOwnsThrottle = IsMechJebBurnAutopilotActive(vessel);
-                    remoteThrottle = mechJebOwnsThrottle
-                        ? 0
-                        : Mathf.Clamp01((float)WireProtocol.ReadDouble(message.RawJson, "throttle", 0));
+                    bool autopilotOwnsThrottle = IsMechJebBurnAutopilotActive(vessel);
+                    // Legacy clients explicitly supply throttle on every packet. New clients
+                    // opt out when only using attitude axes; never infer ownership from zero.
+                    if (!autopilotOwnsThrottle && WireProtocol.ReadBool(message.RawJson, "throttleEnabled", true))
+                        SetRemoteThrottle(vessel, Mathf.Clamp01((float)WireProtocol.ReadDouble(message.RawJson, "throttle", 0)));
                     float holdMilliseconds = Mathf.Clamp((float)WireProtocol.ReadDouble(message.RawJson, "holdMilliseconds", 350), 100f, 1000f);
-                    AttachRemoteControl(vessel);
                     remoteControlExpiresAt = Time.realtimeSinceStartup + holdMilliseconds / 1000f;
-                    return CommandSuccess(mechJebOwnsThrottle
+                    return CommandSuccess(autopilotOwnsThrottle
                         ? "Continuous attitude control updated; throttle is locked by the active MechJeb burn autopilot."
                         : "Continuous vessel control updated.");
                 case "vessel.control.release":
-                    ReleaseRemoteControl(!suborbital.Active);
+                    ReleaseRemoteControl();
                     return CommandSuccess("Continuous vessel control released.");
                 case "mechjeb.autostage.toggle":
                     MechJebModuleStagingController staging = core.GetComputerModule<MechJebModuleStagingController>();
@@ -2463,14 +2579,27 @@ namespace ArmorOverhaul.ArmorControl
         private void AttachRemoteControl(Vessel vessel)
         {
             if (remoteControlVessel == vessel) return;
-            ReleaseRemoteControl(true);
+            ReleaseRemoteControl();
             remoteControlVessel = vessel;
             remoteControlVessel.OnFlyByWire += ApplyRemoteControl;
         }
 
+        private static void SetRemoteThrottle(Vessel vessel, float throttle)
+        {
+            if (vessel == null || vessel != FlightGlobals.ActiveVessel) return;
+            // Throttle is a latched setting, unlike momentary attitude axes. Commit it
+            // on command acceptance, even if release arrives before the next physics tick.
+            // A FlyByWire-only override would revert to the previous keyboard value.
+            if (FlightInputHandler.state != null)
+                FlightInputHandler.state.mainThrottle = throttle;
+            if (vessel.ctrlState != null)
+                vessel.ctrlState.mainThrottle = throttle;
+        }
+
         private void ApplyRemoteControl(FlightCtrlState state)
         {
-            if (state == null || Time.realtimeSinceStartup > remoteControlExpiresAt)
+            if (state == null || remoteControlVessel != FlightGlobals.ActiveVessel
+                || Time.realtimeSinceStartup > remoteControlExpiresAt)
             {
                 return;
             }
@@ -2480,10 +2609,6 @@ namespace ArmorOverhaul.ArmorControl
             state.pitch = Mathf.Clamp(state.pitch + remotePitch, -1f, 1f);
             state.yaw = Mathf.Clamp(state.yaw + remoteYaw, -1f, 1f);
             state.roll = Mathf.Clamp(state.roll + remoteRoll, -1f, 1f);
-            if (IsMechJebBurnAutopilotActive(remoteControlVessel))
-                remoteThrottle = 0;
-            else
-                state.mainThrottle = remoteThrottle;
         }
 
         private static bool IsMechJebBurnAutopilotActive(Vessel vessel)
@@ -2511,21 +2636,19 @@ namespace ArmorOverhaul.ArmorControl
         {
             if (remoteControlVessel == null) return;
             if (remoteControlVessel != FlightGlobals.ActiveVessel || Time.realtimeSinceStartup > remoteControlExpiresAt)
-                ReleaseRemoteControl(true);
+                ReleaseRemoteControl();
         }
 
-        private void ReleaseRemoteControl(bool zeroThrottle)
+        private void ReleaseRemoteControl()
         {
             Vessel vessel = remoteControlVessel;
-            bool mayZeroThrottle = zeroThrottle && vessel != null && !IsMechJebBurnAutopilotActive(vessel);
             remoteControlVessel = null;
             remoteControlExpiresAt = 0;
             remotePitch = remoteYaw = remoteRoll = 0;
-            remoteThrottle = 0;
             if (vessel == null) return;
             vessel.OnFlyByWire -= ApplyRemoteControl;
-            if (mayZeroThrottle && vessel.ctrlState != null)
-                vessel.ctrlState.mainThrottle = 0;
+            // Releasing controls never cuts throttle or restores an earlier setting.
+            // The latest native/web/MJ value belongs to the game, not this callback.
         }
 
         private void ConfigureLanding(MechJebCore core, MechJebModuleLandingAutopilot landing, IncomingMessage message)
@@ -2863,7 +2986,7 @@ namespace ArmorOverhaul.ArmorControl
 
         private void OnApplicationQuit()
         {
-            ReleaseRemoteControl(true);
+            ReleaseRemoteControl();
             StopServer();
         }
 
@@ -2876,7 +2999,7 @@ namespace ArmorOverhaul.ArmorControl
                 GameEvents.onGUIApplicationLauncherReady.Remove(CreateLauncherButton);
                 GameEvents.onGUIApplicationLauncherDestroyed.Remove(DestroyLauncherButton);
                 DestroyLauncherButton();
-                ReleaseRemoteControl(true);
+                ReleaseRemoteControl();
                 StopServer();
                 if (offlineIcon != null) Destroy(offlineIcon);
                 if (onlineIcon != null) Destroy(onlineIcon);

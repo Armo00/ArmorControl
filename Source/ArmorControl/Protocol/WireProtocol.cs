@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -10,15 +11,59 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal const int Version = 1;
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-        internal static string Hello(string clientId)
+        internal static string Hello(string clientId, bool kosAvailable = false)
         {
             return "{\"type\":\"hello\",\"protocol\":1,\"clientId\":" + Quote(clientId) + ",\"mapVersion\":1"
-                + ",\"capabilities\":[\"recovery.retro\",\"recovery.retro.targeted\",\"recovery.retro.vessel\",\"server.language.set\",\"telemetry.fast\",\"telemetry.regular\",\"telemetry.flightPanel\",\"telemetry.automation\",\"mechjeb.ascent.setting\",\"mechjeb.ascent\",\"mechjeb.ascent.targetLaunch\",\"mechjeb.landing\",\"mechjeb.docking\",\"mechjeb.rendezvous\",\"mechjeb.autowarp\",\"mechjeb.flightEnvelope\",\"trajectories.control\",\"target.catalog\",\"vessel.structure.live\",\"vessel.part.control\",\"vessel.part.actions\",\"vessel.view.selection\",\"vessel.aeroCenter.far\",\"vessel.crew.eva\",\"vessel.image.websocket\",\"recorder.incremental\",\"event.context\",\"event.vessel\",\"command.fifo\",\"command.idempotent\",\"control.deadman\",\"game.quicksave.load\",\"auth.sharedToken\",\"multiClient\"]}";
+                + (kosAvailable ? ",\"kosTerminalVersion\":1" : "")
+                + ",\"capabilities\":[\"recovery.retro\",\"recovery.retro.targeted\",\"recovery.retro.vessel\",\"control.independentThrottle\",\"control.persistentThrottle\",\"server.language.set\",\"telemetry.fast\",\"telemetry.regular\",\"telemetry.flightPanel\",\"telemetry.automation\",\"mechjeb.ascent.setting\",\"mechjeb.ascent\",\"mechjeb.ascent.targetLaunch\",\"mechjeb.landing\",\"mechjeb.docking\",\"mechjeb.rendezvous\",\"mechjeb.autowarp\",\"mechjeb.flightEnvelope\",\"trajectories.control\",\"target.catalog\",\"vessel.structure.live\",\"vessel.part.control\",\"vessel.part.actions\",\"vessel.view.selection\",\"vessel.aeroCenter.far\",\"vessel.crew.eva\",\"vessel.image.websocket\",\"recorder.incremental\",\"event.context\",\"event.vessel\",\"command.fifo\",\"command.idempotent\",\"control.deadman\",\"game.quicksave.load\",\"auth.sharedToken\",\"multiClient\"]}";
         }
 
         internal static string ServerSettings(string language)
         {
             return "{\"type\":\"server.settings\",\"language\":" + Quote(language) + "}";
+        }
+
+        internal static string VesselImageMetadata(VesselImageSnapshot image)
+        {
+            return "{\"type\":\"vessel.image\",\"revision\":" + image.Revision.ToString(Invariant)
+                + ",\"vesselId\":" + Quote(image.VesselId) + "}";
+        }
+
+        internal static string VesselEffects(VesselEffectsSnapshot value)
+        {
+            var json = new StringBuilder(1024);
+            json.Append("{\"type\":\"vessel.effects\",\"version\":1");
+            Append(json, "sequence", value.Sequence);
+            AppendNullable(json, "vesselId", value.VesselId);
+            Append(json, "imageRevision", value.ImageRevision);
+            json.Append(",\"rcs\":[");
+            for (int i = 0; i < value.Rcs.Length; i++)
+            {
+                if (i > 0) json.Append(',');
+                RcsModuleSnapshot module = value.Rcs[i];
+                json.Append("{\"partId\":").Append(module.PartId.ToString(Invariant));
+                Append(json, "moduleIndex", module.ModuleIndex);
+                Append(json, "enabled", module.Enabled);
+                Append(json, "nozzleCount", module.NozzleCount);
+                Append(json, "activeNozzles", module.ActiveNozzles);
+                Append(json, "thrust", module.Thrust);
+                json.Append(",\"nozzles\":[");
+                for (int n = 0; n < module.Nozzles.Length; n++)
+                {
+                    if (n > 0) json.Append(',');
+                    RcsNozzleSnapshot nozzle = module.Nozzles[n];
+                    json.Append("{\"index\":").Append(nozzle.Index.ToString(Invariant));
+                    Append(json, "thrust", nozzle.Thrust);
+                    Append(json, "visualThrust", nozzle.VisualThrust);
+                    Append(json, "strength", nozzle.Strength);
+                    Append(json, "projected", nozzle.Projected);
+                    Append(json, "x", nozzle.X); Append(json, "y", nozzle.Y);
+                    Append(json, "dx", nozzle.Dx); Append(json, "dy", nozzle.Dy);
+                    json.Append('}');
+                }
+                json.Append("]}");
+            }
+            return json.Append("]}").ToString();
         }
 
         internal static string Health(int clients, RuntimeMetrics metrics, double fastSerializationAverageMs, double fastSerializationMaximumMs, string mapMetricsJson = "{}")
@@ -31,6 +76,11 @@ namespace ArmorOverhaul.ArmorControl.Protocol
                 + ",\"regularSamples\":" + metrics.RegularSamples.ToString(Invariant)
                 + ",\"regularCaptureAverageMs\":" + Number(metrics.RegularAverageMs)
                 + ",\"regularCaptureMaximumMs\":" + Number(metrics.RegularMaximumMs)
+                + ",\"structureSamples\":" + metrics.StructureSamples.ToString(Invariant)
+                + ",\"structureCaptureAverageMs\":" + Number(metrics.StructureAverageMs)
+                + ",\"structureCaptureMaximumMs\":" + Number(metrics.StructureMaximumMs)
+                + ",\"regularCycleAverageMs\":" + Number(metrics.RegularCycleAverageMs)
+                + ",\"regularCycleMaximumMs\":" + Number(metrics.RegularCycleMaximumMs)
                 + ",\"fastSerializationAverageMs\":" + Number(fastSerializationAverageMs)
                 + ",\"fastSerializationMaximumMs\":" + Number(fastSerializationMaximumMs) + "},\"mapMetrics\":" + mapMetricsJson + "}";
         }
@@ -154,6 +204,22 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             return json.Append("]}").ToString();
         }
 
+        // A layout publishes an immutable array, and replaces it even for a
+        // same-count module swap. Old HTTP/WS snapshots keep their own encoding.
+        private static readonly ConditionalWeakTable<string[], string> EncodedModuleLists = new ConditionalWeakTable<string[], string>();
+        private static readonly ConditionalWeakTable<string[], string>.CreateValueCallback EncodeModules = EncodeModuleList;
+
+        private static string EncodeModuleList(string[] modules)
+        {
+            var json = new StringBuilder();
+            for (int i = 0; i < modules.Length; i++)
+            {
+                if (i > 0) json.Append(',');
+                json.Append(Quote(modules[i]));
+            }
+            return json.ToString();
+        }
+
         internal static string VesselStructure(VesselStructureSnapshot value)
         {
             var json = new StringBuilder(512 + value.Parts.Length * 280);
@@ -214,11 +280,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
                     json.Append('}');
                 }
                 json.Append("],\"modules\":[");
-                for (int moduleIndex = 0; moduleIndex < part.Modules.Length; moduleIndex++)
-                {
-                    if (moduleIndex > 0) json.Append(',');
-                    json.Append(Quote(part.Modules[moduleIndex]));
-                }
+                if (part.Modules.Length > 0) json.Append(EncodedModuleLists.GetValue(part.Modules, EncodeModules));
                 json.Append("],\"engines\":[");
                 for (int engineIndex = 0; engineIndex < part.Engines.Length; engineIndex++)
                 {
@@ -231,8 +293,38 @@ namespace ArmorOverhaul.ArmorControl.Protocol
                         .Append(",\"canActivate\":").Append(engine.CanActivate ? "true" : "false")
                         .Append(",\"canShutdown\":").Append(engine.CanShutdown ? "true" : "false");
                     Append(json, "thrustLimit", engine.ThrustLimit);
+                    Append(json, "currentThrust", engine.CurrentThrust);
+                    Append(json, "currentThrottle", engine.CurrentThrottle);
+                    Append(json, "currentIsp", engine.CurrentIsp);
+                    if (engine.RealFuels != null)
+                    {
+                        json.Append(",\"realFuels\":{\"ignitionsRemaining\":")
+                            .Append(engine.RealFuels.IgnitionsRemaining.HasValue ? engine.RealFuels.IgnitionsRemaining.Value.ToString(Invariant) : "null")
+                            .Append(",\"ignitionsUnlimited\":")
+                            .Append(engine.RealFuels.IgnitionsUnlimited.HasValue ? (engine.RealFuels.IgnitionsUnlimited.Value ? "true" : "false") : "null")
+                            .Append(",\"propellantStatus\":").Append(Quote(engine.RealFuels.PropellantStatus)).Append('}');
+                    }
+                    json.Append(",\"operatingState\":").Append(Quote(engine.OperatingState))
+                        .Append(",\"status\":").Append(Quote(engine.Status))
+                        .Append(",\"statusDetail\":").Append(Quote(engine.StatusDetail))
+                        .Append(",\"flameout\":").Append(engine.Flameout ? "true" : "false")
+                        .Append(",\"operational\":").Append(engine.Operational ? "true" : "false")
+                        .Append(",\"enabled\":").Append(engine.Enabled ? "true" : "false");
                     json.Append(",\"gimbalModuleIndex\":").Append(engine.GimbalModuleIndex.ToString(Invariant))
                         .Append(",\"gimbalEnabled\":").Append(engine.GimbalEnabled ? "true" : "false").Append('}');
+                }
+                json.Append("],\"tvcControls\":[");
+                for (int tvcIndex = 0; tvcIndex < part.TvcControls.Length; tvcIndex++)
+                {
+                    if (tvcIndex > 0) json.Append(',');
+                    TvcControlSnapshot tvc = part.TvcControls[tvcIndex];
+                    json.Append("{\"moduleIndex\":").Append(tvc.ModuleIndex.ToString(Invariant))
+                        .Append(",\"kind\":").Append(Quote(tvc.Kind)).Append(",\"name\":").Append(Quote(tvc.Name))
+                        .Append(",\"enabled\":").Append(tvc.Enabled ? "true" : "false")
+                        .Append(",\"available\":").Append(tvc.Available ? "true" : "false")
+                        .Append(",\"gimbalCount\":").Append(tvc.GimbalCount.ToString(Invariant));
+                    Append(json, "limit", tvc.Limit);
+                    json.Append('}');
                 }
                 json.Append("],\"toggles\":[");
                 for (int toggleIndex = 0; toggleIndex < part.Toggles.Length; toggleIndex++)
@@ -413,16 +505,6 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             Append(json, "smartAssVelocityYaw", value.SmartAssVelocityYaw);
             Append(json, "smartAssVelocityRoll", value.SmartAssVelocityRoll);
             Append(json, "smartAssRoll", value.SmartAssRoll);
-            Append(json, "suborbitalActive", value.SuborbitalActive);
-            AppendNullable(json, "suborbitalController", value.SuborbitalController);
-            Append(json, "suborbitalThrottle", value.SuborbitalThrottle);
-            AppendNullable(json, "suborbitalPhase", value.SuborbitalPhase);
-            AppendNullable(json, "suborbitalWaitReason", value.SuborbitalWaitReason);
-            AppendNullable(json, "suborbitalAirSource", value.SuborbitalAirSource);
-            Append(json, "suborbitalDrag", value.SuborbitalDrag);
-            Append(json, "suborbitalEngineCount", value.SuborbitalEngineCount);
-            Append(json, "suborbitalBankChanges", value.SuborbitalBankChanges);
-            AppendRetroLanding(json, value.RetroLanding);
             Append(json, "landingEnabled", value.LandingEnabled);
             Append(json, "landingAtTarget", value.LandingAtTarget);
             Append(json, "landingPredictionReady", value.LandingPredictionReady);
@@ -443,6 +525,51 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             Append(json, "landingPredictedLongitude", value.LandingPredictedLongitude);
             Append(json, "landingPredictedAltitude", value.LandingPredictedAltitude);
             Append(json, "landingPredictionTargetDistance", value.LandingPredictionTargetDistance);
+            Append(json, "landingPredictionTargetBearing", value.LandingPredictionTargetBearing);
+            AppendNullable(json, "recoverySurfaceState", value.RecoverySurfaceState);
+            Append(json, "suborbitalActive", value.SuborbitalActive);
+            AppendNullable(json, "suborbitalController", value.SuborbitalController);
+            Append(json, "suborbitalThrottle", value.SuborbitalThrottle);
+            AppendNullable(json, "suborbitalPhase", value.SuborbitalPhase);
+            AppendNullable(json, "suborbitalWaitReason", value.SuborbitalWaitReason);
+            AppendNullable(json, "suborbitalAirSource", value.SuborbitalAirSource);
+            Append(json, "suborbitalDrag", value.SuborbitalDrag);
+            Append(json, "suborbitalEngineCount", value.SuborbitalEngineCount);
+            Append(json, "suborbitalBankChanges", value.SuborbitalBankChanges);
+            AppendRetroLanding(json, value.RetroLanding);
+            AppendNullable(json, "kosRecoveryTargetKind", value.KosRecoveryTargetKind);
+            AppendNullable(json, "kosRecoveryTargetSource", value.KosRecoveryTargetSource);
+            AppendNullable(json, "kosRecoveryReferenceSource", value.KosRecoveryReferenceSource);
+            Append(json, "kosRecoveryLatitude", value.KosRecoveryLatitude);
+            Append(json, "kosRecoveryLongitude", value.KosRecoveryLongitude);
+            Append(json, "kosRecoveryReferenceLatitude", value.KosRecoveryReferenceLatitude);
+            Append(json, "kosRecoveryReferenceLongitude", value.KosRecoveryReferenceLongitude);
+            Append(json, "kosRecoveryMiss", value.KosRecoveryMiss);
+            Append(json, "kosRecoveryBearing", value.KosRecoveryBearing);
+            if (value.RecoveryEngines != null)
+            {
+                json.Append(",\"recoveryEngines\":[");
+                for (int i = 0; i < value.RecoveryEngines.Length; i++)
+                {
+                    if (i != 0) json.Append(',');
+                    RecoveryEngineSnapshot engine = value.RecoveryEngines[i];
+                    json.Append("{\"partId\":").Append(engine.PartId.ToString(Invariant));
+                    Append(json, "moduleIndex", engine.ModuleIndex);
+                    Append(json, "name", engine.Name);
+                    Append(json, "state", engine.State);
+                    Append(json, "thrustKn", engine.ThrustKn);
+                    if (engine.RealFuels != null)
+                    {
+                        AppendNullable(json, "propellantStatus", engine.RealFuels.PropellantStatus);
+                        if (engine.RealFuels.IgnitionsUnlimited.HasValue)
+                            Append(json, "unlimited", engine.RealFuels.IgnitionsUnlimited.Value);
+                        if (engine.RealFuels.IgnitionsRemaining.HasValue)
+                            Append(json, "ignitions", engine.RealFuels.IgnitionsRemaining.Value);
+                    }
+                    json.Append('}');
+                }
+                json.Append(']');
+            }
             Append(json, "landingPredictionMaxDrag", value.LandingPredictionMaxDrag);
             Append(json, "landingPredictionDeltaV", value.LandingPredictionDeltaV);
             Append(json, "landingPredictionTimeToLand", value.LandingPredictionTimeToLand);
@@ -617,6 +744,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             Append(json, "surfaceMapVersion", value.SurfaceMapVersion);
             Append(json, "bodyRadius", value.BodyRadius);
             Append(json, "impactTargetDistance", value.ImpactTargetDistance);
+            Append(json, "targetImpactBearing", value.TargetImpactBearing);
             AppendNullable(json, "pathStatus", value.PathStatus);
             Append(json, "timeToImpact", value.TimeToImpact);
             Append(json, "impactLatitude", value.ImpactLatitude);
@@ -626,6 +754,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             Append(json, "impactVerticalSpeed", value.ImpactVerticalSpeed);
             Append(json, "impactHorizontalSpeed", value.ImpactHorizontalSpeed);
             Append(json, "targetAvailable", value.TargetAvailable);
+            Append(json, "targetOnVesselBody", value.TargetOnVesselBody);
             Append(json, "targetLatitude", value.TargetLatitude);
             Append(json, "targetLongitude", value.TargetLongitude);
             Append(json, "targetAltitude", value.TargetAltitude);

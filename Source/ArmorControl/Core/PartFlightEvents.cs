@@ -24,6 +24,8 @@ namespace ArmorOverhaul.ArmorControl.Core
             new Binding("ModuleActiveRadiator", "Shutdown", "radiator", "Radiator", "Stop cooling"),
             new Binding("ModuleDeployableRadiator", "Extend", "radiator", "Deployable radiator", "Extend radiator"),
             new Binding("ModuleDeployableRadiator", "Retract", "radiator", "Deployable radiator", "Retract radiator"),
+            new Binding("ModuleDeployableSolarPanel", "Extend", "solar", "Solar panels", "Extend solar panel"),
+            new Binding("ModuleDeployableSolarPanel", "Retract", "solar", "Solar panels", "Retract solar panel"),
             new Binding("ModuleProceduralFairing", "DeployFairing", "fairing", "Fairing", "Jettison fairing"),
             new Binding("ModuleJettison", "Jettison", "fairing", "Jettisonable shroud", "Jettison shroud"),
             new Binding("ProceduralFairingDecoupler", "OnJettisonFairing", "fairing", "Procedural Fairings", "Jettison fairing"),
@@ -35,11 +37,21 @@ namespace ArmorOverhaul.ArmorControl.Core
             new Binding("ModuleDockingNode", "Decouple", "docking", "Docking ports", "Decouple connection")
         };
 
-        private static bool Matches(PartModule module, Binding binding)
+        // Only type membership is immutable. BaseEvent instances and their PAW flags
+        // belong to an individual part and must be read again at capture and dispatch.
+        // Both entry points are called on KSP's main thread.
+        private static readonly Dictionary<Type, Binding[]> BindingsByType = new Dictionary<Type, Binding[]>();
+
+        private static Binding[] ForModule(PartModule module)
         {
-            for (Type type = module.GetType(); type != null; type = type.BaseType)
-                if (type.Name == binding.Module) return true;
-            return false;
+            Type type = module.GetType();
+            Binding[] matches;
+            if (BindingsByType.TryGetValue(type, out matches)) return matches;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            for (Type parent = type; parent != null; parent = parent.BaseType) names.Add(parent.Name);
+            matches = Array.FindAll(Bindings, binding => names.Contains(binding.Module));
+            BindingsByType.Add(type, matches);
+            return matches;
         }
 
         private static BaseEvent AvailableEvent(PartModule module, string name)
@@ -52,9 +64,14 @@ namespace ArmorOverhaul.ArmorControl.Core
 
         internal static IEnumerable<PartActionSnapshot> Capture(PartModule module, int moduleIndex)
         {
-            foreach (Binding binding in Bindings)
+            Binding[] matches = ForModule(module);
+            return matches.Length == 0 ? Array.Empty<PartActionSnapshot>() : Capture(module, moduleIndex, matches);
+        }
+
+        private static IEnumerable<PartActionSnapshot> Capture(PartModule module, int moduleIndex, Binding[] matches)
+        {
+            foreach (Binding binding in matches)
             {
-                if (!Matches(module, binding)) continue;
                 BaseEvent evt = AvailableEvent(module, binding.Event);
                 if (evt == null) continue;
                 yield return new PartActionSnapshot(binding.Kind, moduleIndex, binding.Title,
@@ -66,9 +83,9 @@ namespace ArmorOverhaul.ArmorControl.Core
         internal static bool Execute(PartModule module, string action)
         {
             if (!HighLogic.LoadedSceneIsFlight) return false;
-            foreach (Binding binding in Bindings)
+            foreach (Binding binding in ForModule(module))
             {
-                if (action != "partEvent." + binding.Event || !Matches(module, binding)) continue;
+                if (action != "partEvent." + binding.Event) continue;
                 BaseEvent evt = AvailableEvent(module, binding.Event);
                 if (evt == null) return false;
                 evt.Invoke();

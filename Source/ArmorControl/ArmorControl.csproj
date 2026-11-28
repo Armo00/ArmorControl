@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net461</TargetFramework>
     <AssemblyName>ArmorControl</AssemblyName>
-    <Version>0.1.2</Version>
+    <Version>0.1.4-dev</Version>
     <RootNamespace>ArmorOverhaul.ArmorControl</RootNamespace>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
@@ -30,8 +30,8 @@
       <HintPath>..\..\..\..\KSP_x64_Data\Managed\UnityEngine.CoreModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
-    <Reference Include="UnityEngine.PhysicsModule;UnityEngine.VehiclesModule;UnityEngine.JSONSerializeModule;UnityEngine.TextRenderingModule">
-      <HintPath>..\..\..\..\KSP_x64_Data\Managed\%(Identity).dll</HintPath>
+    <Reference Include="UnityEngine.PhysicsModule">
+      <HintPath>..\..\..\..\KSP_x64_Data\Managed\UnityEngine.PhysicsModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="UnityEngine.AnimationModule">
@@ -44,6 +44,10 @@
     </Reference>
     <Reference Include="UnityEngine.ImageConversionModule">
       <HintPath>..\..\..\..\KSP_x64_Data\Managed\UnityEngine.ImageConversionModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.VehiclesModule;UnityEngine.JSONSerializeModule;UnityEngine.TextRenderingModule">
+      <HintPath>..\..\..\..\KSP_x64_Data\Managed\%(Identity).dll</HintPath>
       <Private>False</Private>
     </Reference>
     <Reference Include="VesselView">
