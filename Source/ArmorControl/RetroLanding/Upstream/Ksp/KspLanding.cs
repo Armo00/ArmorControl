@@ -948,9 +948,14 @@ namespace KspRetroLanding
             // fixed 2.5x assumption was wrong by four times between two flights
             // (6 deg on one, 26 deg on another), so feed the measured offset and
             // leave the assumption only as the fallback.
-            cfg.PoweredPitchAoaDegrees = (command.Phase == Phase.Main || command.Phase == Phase.Final) &&
-                FootprintAtmosphere.Finite(bodyPitchAoa)
-                ? bodyPitchAoa : double.NaN;   // PitchAoa already returns degrees
+            bool poweredWindow = (command.Phase == Phase.Main || command.Phase == Phase.Final) &&
+                FootprintAtmosphere.Finite(bodyPitchAoa);
+            cfg.PoweredPitchAoaDegrees = poweredWindow ? bodyPitchAoa : double.NaN;   // PitchAoa already returns degrees
+            // At cutoff the vehicle is at 76 km, where no aero sample exists, so the
+            // boostback forecast cannot model the powered phase. By the time the burn
+            // runs the glide has just been flown, so the live controller does have a
+            // grid and must hand it over or the powered angle is ignored here too.
+            cfg.PoweredAero = poweredWindow ? targeted?.PoweredGrid : null;
             CaptureEmbeddedFlight(command, flight, bodyPitchAoa, targetCoastAoa, lateral.magnitude);
             WriteTrace(now, flight, command, error, actualThrust, supports, upright, ground, targetProjection, lateral.magnitude,
                 unpoweredCoast, enginesFiring, velocity, pointing, rollError, bodyPitchAoa, targetCoastAoa,

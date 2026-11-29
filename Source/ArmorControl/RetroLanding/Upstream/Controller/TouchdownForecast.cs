@@ -407,6 +407,24 @@ namespace LandingPoc
                     cfg.IgnitionAltitudeBlocked(s.Height) &&
                     s.Height > cfg.MaxIgnitionAltitude + Math.Max(1000, -s.Vz * 15) &&
                     !(previousEntryAltitude > cfg.EntryBurnAltitude && s.SeaLevelAltitude <= cfg.EntryBurnAltitude);
+                // Powered-phase acceleration. With a FAR grid the angle is
+                // interpolated directly. Without one - always the case for a cutoff
+                // at 76 km - fall back to a signed, unbounded ratio against the
+                // configured pitch sample: clamping it drops the sign and caps the
+                // magnitude, which made the earlier attempt useless.
+                bool PoweredAcceleration(FootprintAtmosphere atmosphere, double alt, double hSpeed, double vSpeed,
+                    double mass, DirectGlideAero grid, double poweredAoa, double coastAoa,
+                    out double along, out double up)
+                {
+                    if (grid != null)
+                        return atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, false,
+                            out along, out up, out _, direct: grid,
+                            offsets: new GlideOffsets(poweredAoa, 0));
+                    double fraction = coastAoa == 0 ? 0 : poweredAoa / coastAoa;
+                    return atmosphere.AccelerationWithPitchFraction(alt, hSpeed, vSpeed, mass,
+                        fraction, 0, out along, out up, out _);
+                }
+
                 if (coasting)
                 {
                     double alignmentFraction = glide.UsesMeasuredPose ? pitchFraction : rolling ? 0 : 1;
@@ -446,13 +464,10 @@ namespace LandingPoc
                                 // angle. The fraction form could not express a sign
                                 // flip or a larger magnitude: it only scales the
                                 // single configured pitch sample.
-                                air.Acceleration(ground + h, x, z, poweredMass, false,
-                                    out sampleX, out sampleUp, out _,
-                                    // `direct` is only built inside the glide window and is
-                                    // null once the burn starts, so read the grid from the
-                                    // glide forecast itself: it keeps the last FAR samples.
-                                    direct: glide.Direct?.Aero ?? cfg.PoweredAero,
-                                    offsets: new GlideOffsets(cfg.PoweredPitchAoaDegrees, 0)), 20);
+                                PoweredAcceleration(air, ground + h, x, z, poweredMass,
+                                    glide.Direct?.Aero ?? cfg.PoweredAero,
+                                    cfg.PoweredPitchAoaDegrees, cfg.CoastPitchAoaDegrees,
+                                    out sampleX, out sampleUp), 20);
                         nextAero = result.Seconds + 1;
                         s.AeroForecastAge = 0;
                     }

@@ -78,6 +78,10 @@ namespace KspRetroLanding
             // Increments every time a plan is stored. CorrectionAt cannot tell
             // an initial plan from a recompute that happened in the same frame.
             internal long PlanSequence;
+            // The FAR grid captured during the glide. The live controller can use
+            // it for the powered phase: by then the vehicle has just flown the
+            // glide, so this is the freshest grid that exists.
+            internal DirectGlideAero PoweredGrid => GlideSampling == null ? null : GlideSampling.Ready;
             internal string CutoffInputs = "";
             internal BoostbackApproach Boost, Glide, Cutoff;
             internal BoostbackFallback Fallback;
