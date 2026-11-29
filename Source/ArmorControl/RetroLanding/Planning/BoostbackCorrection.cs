@@ -73,12 +73,11 @@ namespace LandingPoc
             // A measured powered angle is only believable when the flight is in
             // the powered window; the boostback path never samples it, so a
             // default 0 must not be promoted to a measurement.
-            bool poweredMeasured = input.PoweredSampleTaken && input.MeasuredPoweredAoaValid &&
-                FootprintAtmosphere.Finite(input.MeasuredPoweredAoa) &&
-                input.Flight.Vz < 0 && input.Flight.Height <= input.Settings.MaxIgnitionAltitude;
-            double poweredFallback = poweredMeasured
-                ? input.MeasuredPoweredAoa
-                : FootprintAtmosphere.Finite(input.PoweredAoa) ? input.PoweredAoa : 2.5 * input.DefaultAoa;
+            bool poweredMeasured = PoweredAoaSelection.Measured(input.PoweredSampleTaken,
+                input.MeasuredPoweredAoaValid, input.MeasuredPoweredAoa,
+                input.Flight.Vz < 0, input.Flight.Height, input.Settings.MaxIgnitionAltitude);
+            double poweredFallback = PoweredAoaSelection.Choose(poweredMeasured,
+                input.MeasuredPoweredAoa, input.PoweredAoa, input.DefaultAoa);
             // Unpowered part: the attitude actually flown, which on flight
             // 055105461 was -3.3 to -4.4 deg while the forecast used the
             // configured value; that mismatch alone was worth about 300 m.
