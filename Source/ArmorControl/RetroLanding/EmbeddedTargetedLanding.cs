@@ -82,6 +82,10 @@ namespace KspRetroLanding
             // flight record can compare it with our forecast and our ballistic
             // estimate. Its model differs from ours, so this must be measured.
             internal double TrajectoriesLatitude = double.NaN, TrajectoriesLongitude = double.NaN;
+            // When the impact point was sampled. The cutoff extrapolates the forecast
+            // to the decision instant, so a value judged against the wrong timestamp
+            // makes the trend rate meaningless.
+            internal double TrajectoriesSampleUt = double.NaN;
             internal double NextTrajectoriesSample = double.NaN;
             // The FAR grid captured during the glide. The live controller can use
             // it for the powered phase: by then the vehicle has just flown the
@@ -98,6 +102,31 @@ namespace KspRetroLanding
             targeted.UseJointPlan && !targeted.StandardFallback ? targeted.Boost.BurnDirections.EntryTilt : 0;
 
         internal static bool HasTargetedWaypoint(Vessel active) => WaypointFor(active) != null;
+
+        // Boostback cutoff estimate taken from Trajectories rather than the FAR
+        // table. The FAR model carries no lift above the entry altitude, so its
+        // prediction at boostback ignores the attitude the glide actually flies.
+        private static BoostbackApproach TrajectoriesCutoffEstimate(TargetedRecovery active)
+        {
+            if (active == null || active.Body == null) return null;
+            if (!FootprintAtmosphere.Finite(active.TrajectoriesLatitude) ||
+                !FootprintAtmosphere.Finite(active.TrajectoriesLongitude) ||
+                !FootprintAtmosphere.Finite(active.Latitude) ||
+                !FootprintAtmosphere.Finite(active.Longitude)) return null;
+            double scale = Math.PI / 180 * active.Body.Radius;
+            double east = Math.Cos(active.Latitude * Math.PI / 180) *
+                (active.TrajectoriesLongitude - active.Longitude) * scale;
+            double north = (active.TrajectoriesLatitude - active.Latitude) * scale;
+            var estimate = new BoostbackApproach
+            {
+                MissEast = east,
+                MissNorth = north,
+                MissDistance = Math.Sqrt(east * east + north * north),
+                ReturnOnly = true
+            };
+            return TargetedLandingGuidance.CanGuideBoostback(estimate) ? estimate : null;
+        }
+
 
         private static FinePrint.Waypoint WaypointFor(Vessel active)
         {
@@ -526,10 +555,11 @@ namespace KspRetroLanding
                         // fired on entry. Hold it off while Fine is still young.
                         bool fineSettled = !FootprintAtmosphere.Finite(active.FineStartedUt) ||
                             now - active.FineStartedUt >= TargetedLandingGuidance.FineGuardSeconds;
-                        active.CutoffInputs = estimate == null ? "no_forecast" : string.Format(
-                            System.Globalization.CultureInfo.InvariantCulture, "mag={0:F0};e={1:F0};n={2:F0};ret={3};miss={4:F0}",
+                                                active.CutoffInputs = estimate == null ? "no_forecast" : string.Format(
+                            System.Globalization.CultureInfo.InvariantCulture, "mag={0:F0};e={1:F0};n={2:F0};ret={3};miss={4:F0};pa={5:F1};ph={6:F0};zc={7}",
                             Math.Sqrt(estimate.MissEast * estimate.MissEast + estimate.MissNorth * estimate.MissNorth),
-                            estimate.MissEast, estimate.MissNorth, estimate.ReturnOnly ? 1 : 0, estimate.MissDistance);
+                            estimate.MissEast, estimate.MissNorth, estimate.ReturnOnly ? 1 : 0, estimate.MissDistance,
+                              AeroProbe.Aoa, AeroProbe.Altitude, AeroProbe.ZeroByCeiling);
                         string verdict = TargetedLandingGuidance.BoostbackCutoffReason(active.DeliveredMagnitude,
                             fallback == null ? active.Boost.BoostThrustDeltaV : 0, now, estimate,
                             active.CorrectionAt, ref active.CutoffTrend);
@@ -610,13 +640,8 @@ namespace KspRetroLanding
                 precision != 0 && (flight.EstablishedThrust & precision) == precision, miss, cfg);
             if (coarse && fallback.SamplesFromSource < 2 && previous == BoostbackStage.Initial && stage == BoostbackStage.Full)
                 stage = previous;
-            bool fineTwo = stage == BoostbackStage.Fine && miss <= TargetedLandingGuidance.FineTwoDistance;
-            long mask = fineTwo
-                ? TargetedLandingGuidance.BoostbackMask(stage, precision, precision)
-                : TargetedLandingGuidance.BoostbackMask(stage, precision, active.Boost.Engines);
+            long mask = TargetedLandingGuidance.BoostbackMask(stage, precision, active.Boost.Engines);
             double minimum = active.TrimMinimum, maximum = trimMaximum;
-            if (stage == BoostbackStage.Fine && !fineTwo)
-                maximum = Math.Min(maximum, flight.Mass * TargetedLandingGuidance.FineOneMaxG * Settings.G0);
             if (mask != 0 && mask != precision &&
                 !controller.TryBoostbackLimits(mask, flight, out minimum, out maximum)) return false;
             if (previous != stage && stage == BoostbackStage.Fine)

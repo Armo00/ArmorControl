@@ -96,9 +96,17 @@ namespace LandingPoc
 
         internal double CoastPitchAoaAt(double seaLevelAltitude)
         {
-            if (!(seaLevelAltitude < EntryBurnAltitude)) return 0;
+            if (!(seaLevelAltitude < EntryBurnAltitude))
+            {
+                AeroProbe.Record(seaLevelAltitude, 0, true);
+                return 0;
+            }
             if (!double.IsNaN(PoweredPitchAoaDegrees) && seaLevelAltitude - GroundAltitude <= MaxIgnitionAltitude)
+            {
+                AeroProbe.Record(seaLevelAltitude, PoweredPitchAoaDegrees, false);
                 return PoweredPitchAoaDegrees;
+            }
+            AeroProbe.Record(seaLevelAltitude, CoastPitchAoaDegrees, false);
             return CoastPitchAoaDegrees;
         }
     }

@@ -96,12 +96,6 @@ namespace LandingPoc
         internal const double FineEntryAngle = 10;
         // Minimum seconds in Fine before the cutoff may fire.
         internal const double FineGuardSeconds = 3;
-        // Fine is split in two: Fine1 trims the landing point from 50 km down to
-        // 10 km with the boostback attitude and a 3 G ceiling, Fine2 finishes on a
-        // single engine at minimum thrust.
-        internal const double FineOneDistance = 50000;
-        internal const double FineTwoDistance = 10000;
-        internal const double FineOneMaxG = 3;
         internal const double BoostbackCutoffWindow = 2500;
         // 1 km, matching the reference recovery script. 300 m was smaller than
         // one correction step (the predicted miss moves about 420 m between

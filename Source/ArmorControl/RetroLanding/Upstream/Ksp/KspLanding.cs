@@ -42,6 +42,7 @@ namespace KspRetroLanding
         private readonly RaycastHit[] surfaceHits = new RaycastHit[32];
         private const double UllageAllowance = 0.8;
         private const double TurnDegreesPerSecond = 30; // preflight assumption, calibrate with the flight log
+        private static bool trajectoryProfileApplied;
         private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         private Vessel vessel;
         private Transform frame;
@@ -951,6 +952,20 @@ namespace KspRetroLanding
             // Trajectories' own impact point, sampled at 2 Hz for every phase of the
             // recovery, not just boostback. Our model and theirs differ, so the
             // comparison has to be measured rather than inferred.
+            // Ask Trajectories for its impact point at the configured glide AoA, so the
+            // cutoff judges the attitude the vehicle actually flies instead of the
+            // retrograd default. The angle is the setting, never a literal.
+            if (targeted != null && !trajectoryProfileApplied)
+            {
+                trajectoryProfileApplied = true;
+                double glideAoa = cfg.CoastPitchAoaDegrees;
+                string profile = string.Format(Invariant,
+                    "{{\"entryAngle\":{0},\"highAngle\":{0},\"lowAngle\":{0},\"finalAngle\":{0}," +
+                    "\"entryMode\":\"PROGRADE\",\"highMode\":\"PROGRADE\",\"lowMode\":\"PROGRADE\",\"finalMode\":\"PROGRADE\"," +
+                    "\"entryRetrograde\":true,\"highRetrograde\":true,\"lowRetrograde\":true,\"finalRetrograde\":true}}", glideAoa);
+                string profileMessage;
+                ArmorOverhaul.ArmorControl.Core.TrajectoriesBridge.ApplyProfile(profile, out profileMessage);
+            }
             if (targeted != null && !(now < targeted.NextTrajectoriesSample))
             {
                 targeted.NextTrajectoriesSample = now + 0.5;
@@ -959,8 +974,13 @@ namespace KspRetroLanding
                 {
                     targeted.TrajectoriesLatitude = trajectory.ImpactLatitude;
                     targeted.TrajectoriesLongitude = trajectory.ImpactLongitude;
+                    targeted.TrajectoriesSampleUt = now;
                 }
-                else targeted.TrajectoriesLatitude = targeted.TrajectoriesLongitude = double.NaN;
+                else
+                {
+                    targeted.TrajectoriesLatitude = targeted.TrajectoriesLongitude = double.NaN;
+                    targeted.TrajectoriesSampleUt = double.NaN;
+                }
             }
             bool poweredWindow = (command.Phase == Phase.Main || command.Phase == Phase.Final) &&
                 FootprintAtmosphere.Finite(bodyPitchAoa);
