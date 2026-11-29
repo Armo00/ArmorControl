@@ -90,6 +90,12 @@ namespace LandingPoc
             // silently used 0 instead of the -8 default and credited the glide
             // with the wrong drag and lift.
             double aoa = planned ? input.PreferredGlideAoa : input.DefaultAoa;
+            // Fix for the case where the forecast reached the aero model with 0 deg:
+            // fall back to the configured glide angle instead of integrating the whole
+            // predicted descent at zero attitude.
+            if (aoa == 0 && FootprintAtmosphere.Finite(input.Settings.CoastPitchAoaDegrees) &&
+                input.Settings.CoastPitchAoaDegrees != 0)
+                aoa = input.Settings.CoastPitchAoaDegrees;
             // NOTE: the powered phase cannot take its own AoA yet. FinishTrace
             // builds the Controller from settings.CoastPitchAoaDegrees, so the
             // whole descent shares one attitude. Adding Settings.PoweredPitchAoa
