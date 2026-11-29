@@ -364,11 +364,17 @@ namespace LandingPoc
                 GlideOffsets offsets = direct == null ? default :
                     direct.Pose(result.Seconds, !cfg.IgnitionAltitudeBlocked(s.Height));
                 double aeroX, aeroUp, aeroCross;
-                bool aeroReady = direct != null
-                    ? air.Acceleration(s.SeaLevelAltitude, horizontal, s.Vz, s.Mass, false,
-                        out aeroX, out aeroUp, out aeroCross, direct: direct.Aero, offsets: offsets)
-                    : currentAir.AccelerationWithPitchFraction(s.SeaLevelAltitude, horizontal, s.Vz, s.Mass,
-                        tiltedEntry ? 1 : pitchFraction, tiltedEntry ? 0 : glideBank, out aeroX, out aeroUp, out aeroCross);
+                bool poweredAero = !coasting && air.IsAtmospheric &&
+                    !double.IsNaN(cfg.PoweredPitchAoaDegrees) && s.Height <= cfg.MaxIgnitionAltitude;
+                bool aeroReady = poweredAero
+                    ? PoweredAcceleration(currentAir, s.SeaLevelAltitude, horizontal, s.Vz, s.Mass,
+                        glide.Direct?.Aero ?? cfg.PoweredAero, cfg.PoweredPitchAoaDegrees,
+                        cfg.CoastPitchAoaDegrees, out aeroX, out aeroUp, out aeroCross)
+                    : direct != null
+                        ? air.Acceleration(s.SeaLevelAltitude, horizontal, s.Vz, s.Mass, false,
+                            out aeroX, out aeroUp, out aeroCross, direct: direct.Aero, offsets: offsets)
+                        : currentAir.AccelerationWithPitchFraction(s.SeaLevelAltitude, horizontal, s.Vz, s.Mass,
+                            tiltedEntry ? 1 : pitchFraction, tiltedEntry ? 0 : glideBank, out aeroX, out aeroUp, out aeroCross);
                 if (!aeroReady)
                 {
                     result.Status = "waiting_aero";
@@ -414,23 +420,24 @@ namespace LandingPoc
                 // magnitude, which made the earlier attempt useless.
                 bool PoweredAcceleration(FootprintAtmosphere atmosphere, double alt, double hSpeed, double vSpeed,
                     double mass, DirectGlideAero grid, double poweredAoa, double coastAoa,
-                    out double along, out double up)
+                    out double along, out double up, out double cross)
                 {
-                    if (grid != null)
-                        return atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, false,
-                            out along, out up, out _, direct: grid,
-                            offsets: new GlideOffsets(poweredAoa, 0));
-                    // Two samples, then extrapolate on angle. The fraction form
-                    // picks its table from the sign and returns the full sample at
-                    // 1.0, so a sign flip or a larger magnitude was lost; this keeps
-                    // both. First order in angle, which is all the data supports.
-                    along = up = 0;
+                    along = up = cross = 0;
+                    if (grid != null && atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, false,
+                        out along, out up, out cross, direct: grid,
+                        offsets: new GlideOffsets(poweredAoa, 0))) return true;
+                    along = up = cross = 0;
                     if (!atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, false,
-                        out double zeroAlong, out double zeroUp, out _)) return false;
+                        out double zeroAlong, out double zeroUp, out double zeroCross)) return false;
                     if (!atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, true,
-                        out double coastAlong, out double coastUp, out double coastCross)) return false;
+                        out double coastAlong, out double coastUp, out double coastCross))
+                    {
+                        along = zeroAlong; up = zeroUp; cross = zeroCross;
+                        return true;
+                    }
                     along = PoweredAoaSelection.Extrapolate(zeroAlong, coastAlong, poweredAoa, coastAoa);
                     up = PoweredAoaSelection.Extrapolate(zeroUp, coastUp, poweredAoa, coastAoa);
+                    cross = PoweredAoaSelection.Extrapolate(zeroCross, coastCross, poweredAoa, coastAoa);
                     return true;
                 }
 
@@ -476,7 +483,7 @@ namespace LandingPoc
                                 PoweredAcceleration(air, ground + h, x, z, poweredMass,
                                     glide.Direct?.Aero ?? cfg.PoweredAero,
                                     cfg.PoweredPitchAoaDegrees, cfg.CoastPitchAoaDegrees,
-                                    out sampleX, out sampleUp), 20);
+                                    out sampleX, out sampleUp, out _), 20);
                         nextAero = result.Seconds + 1;
                         s.AeroForecastAge = 0;
                     }
