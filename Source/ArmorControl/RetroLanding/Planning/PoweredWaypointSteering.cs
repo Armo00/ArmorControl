@@ -5,7 +5,19 @@ namespace LandingPoc
 {
     internal static class PoweredWaypointSteering
     {
-        private const double MaximumCorrection = 4;
+        // Raised from 4 to 8 m/s^2 by request on 2026-11-28. The vertical
+        // deceleration command leaves roughly 25 m/s^2 of lateral margin during
+        // the main burn, so the old cap used about a sixth of it. The tilt
+        // limit in Final and the available-thrust cap below still bound the
+        // result, and the baseline braking direction is preserved.
+        private const double MaximumCorrection = 8;
+        // Final arrived with the vertical demand eating the whole thrust budget,
+        // so every terminal correction was refused: the landing point moved by
+        // about 1 m over the last 200 m on the 00:04 and 00:12 flights. Budget
+        // the lateral correction against a slightly reduced vertical demand and
+        // keep a floor so the last seconds are never correction-free.
+        private const double FinalLateralReserve = 0.10;
+        private const double FinalLateralFloor = 0.03;
 
         internal static AttitudeVector AddCorrection(Phase phase, AttitudeVector baseline, AttitudeVector correction,
             double up, double maximum, double horizontalSpeed, double remaining)
@@ -14,14 +26,17 @@ namespace LandingPoc
                 (phase != Phase.Main && phase != Phase.Final))
                 return baseline;
 
-            double available = Math.Sqrt(Math.Max(0, maximum * maximum - up * up));
+            double reserve = phase == Phase.Final ? FinalLateralReserve : 0;
+            double upBudget = up * (1 - reserve);
+            double available = Math.Sqrt(Math.Max(0, maximum * maximum - upBudget * upBudget));
             // Leave the baseline braking vector intact when it already uses the available thrust.
             if (baseline.Length >= available - 0.1) return baseline;
             if (phase == Phase.Final)
             {
                 double demand = AttitudeGuidance.FinalLateralDemand(horizontalSpeed);
                 double tilt = AttitudeGuidance.FinalTiltDegrees(demand, remaining) * AttitudeGuidance.Degree;
-                available = Math.Min(available, up * Math.Tan(tilt));
+                double tiltAvailable = upBudget * Math.Tan(tilt);
+                available = Math.Min(available, Math.Max(tiltAvailable, maximum * FinalLateralFloor));
                 if (baseline.Length >= available - 0.1) return baseline;
             }
 
@@ -55,6 +70,7 @@ namespace LandingPoc
             // Actuation or an engine handoff can invalidate the full request; try less authority.
             if (bestMiss > 5) Consider(correction * 0.5, 1.5);
             best.PoweredNominalMiss = nominalMiss;
+            best.PoweredCorrectedMiss = bestMiss;
             return best;
 
             void Consider(AttitudeVector attempt, double hysteresis)

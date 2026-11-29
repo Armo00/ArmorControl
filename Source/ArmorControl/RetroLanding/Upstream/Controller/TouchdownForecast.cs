@@ -225,6 +225,7 @@ namespace LandingPoc
         internal double Along, Cross, Seconds, EntrySeconds, LandingSeconds, TouchdownMass;
         internal double GlideRollSeconds, GlidePitchSeconds, EntryDeltaV;
         internal double PoweredNominalMiss;
+        internal double PoweredCorrectedMiss;
         internal AttitudeVector PoweredCorrection;
         internal bool HasPoint, UsesFar, Atmospheric, EntryCompleted;
     }

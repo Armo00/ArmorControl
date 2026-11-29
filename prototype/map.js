@@ -212,7 +212,8 @@
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
     context.setTransform(ratio, 0, 0, ratio, 0, 0);
-    const css = getComputedStyle(root), color = name => css.getPropertyValue(name).trim();
+    // Keep terrain overlays readable on the same satellite texture in light and dark UI.
+    const css = getComputedStyle(root), color = name => css.getPropertyValue('--map-canvas-' + name.slice(2)).trim() || css.getPropertyValue(name).trim();
     context.fillStyle = color('--ink-2'); context.fillRect(0, 0, f.width, f.height);
     const p = state.packet, project = (lat, lon) => [f.left + (lon + 180) * f.scale, f.top + (90 - lat) * f.scale];
     context.save(); context.beginPath(); context.rect(0, 0, f.width, f.height); context.clip();

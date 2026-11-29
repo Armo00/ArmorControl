@@ -1,0 +1,3 @@
+/config.json
+*.key
+__pycache__/

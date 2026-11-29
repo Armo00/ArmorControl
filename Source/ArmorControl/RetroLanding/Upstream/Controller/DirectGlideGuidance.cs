@@ -18,6 +18,21 @@ namespace LandingPoc
             double fraction = Math.Max(0, Math.Min(1, (ignitionWait - 0.35) / window));
             return fraction * fraction * (3 - 2 * fraction);
         }
+        // Lead compensation for the landing point's own motion. The plain
+        // correction chases the current along error, but the AoA-to-range
+        // response takes far longer than one control step: on flight 041306 the
+        // landing point travelled 177 m in 1.5 s (~118 m/s) while the AoA still
+        // demanded more range. The lead is adaptive: the measured response time
+        // extended by how fast the point moves, clamped at both ends.
+        internal static double LeadAlong(double along, double rate, double responseSeconds)
+        {
+            if (!FootprintAtmosphere.Finite(along) || !FootprintAtmosphere.Finite(rate)) return along;
+            double lead = Math.Max(0.4, Math.Min(2.5, responseSeconds + Math.Abs(rate) / 120.0));
+            // Predict where the error will be after the response delay. A
+            // positive rate means the landing point is drifting further past,
+            // so the error used now must be the future one, not the current one.
+            return along + rate * lead;
+        }
 
         internal static GlideOffsets Correct(double along, double across, GlideOffsets pitchResponse,
             GlideOffsets yawResponse, double stepLimit)
@@ -108,8 +123,15 @@ namespace LandingPoc
         {
             double weight = canIgnite
                 ? Math.Min(handoffWeight, GlideOffsets.HoldWeight(ignitionWait - elapsed, alignmentSeconds)) : 1;
-            var goal = new GlideOffsets(commanded.Pitch * weight, commanded.Yaw * weight);
-            return GlideOffsets.Interpolate(observed, goal, Math.Min(1, elapsed / response));
+            // Hold the commanded aim instead of scaling it back to the nominal
+            // attitude. Scaling silently erased every trim the search found
+            // near ignition: on the 2026-11-28 22:34 flight the yaw offset fell
+            // to zero while the predicted miss grew from 44 m to 157 m.
+            // The handoff weight now only slows how fast the hull is assumed to
+            // reach that aim.
+            var goal = new GlideOffsets(commanded.Pitch, commanded.Yaw);
+            double rate = response * (0.45 + 0.55 * weight);
+            return GlideOffsets.Interpolate(observed, goal, Math.Min(1, elapsed / rate));
         }
     }
 }

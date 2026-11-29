@@ -23,6 +23,21 @@ namespace LandingPoc
         internal const double Degree = Math.PI / 180;
         internal const double RetrogradeMinimumSpeed = 1.0;
         internal const double ReferenceRollRate = 20 * Degree;
+        // Glide axes: the pitch/yaw aim is fixed, so the schedule may subtract
+        // the rate-loop lag. The bank reference turns with the ground track, so
+        // roll gets a shorter lag and a bounded position term instead.
+        // Lead time used to back the glide rate off before the landing point
+        // arrives. Flight 041306 moved the predicted landing 177 m in 1.5 s
+        // (about 118 m/s) while the AoA command was still pushing the range
+        // outward; the 0.45 s lead released far too late and the point
+        // overshot by roughly that 177 m. A 1.5 s lead makes the command start
+        // unwinding when the remaining distance is about rate * 1.5.
+        internal const double GlideScheduleLagSeconds = 1.5;
+        internal const double RollScheduleLagSeconds = 0.15;
+        internal const double RollPositionGain = 2.0;
+        // The hull has to be able to out-turn its own bank reference: 20 deg/s
+        // was also the transport ceiling, which pinned the roll error.
+        internal const double GlideRollRate = 30 * Degree;
         internal const double CoastMaxRate = 0.5;
         internal const double AngleResponseSeconds = 1.6;
         private AttitudeVector retrograde, previousAxis, levelForward, finalTangent;

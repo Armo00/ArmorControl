@@ -65,6 +65,17 @@ namespace KspRetroLanding
             internal FootprintAero BoostAero;
             internal float RefreshBoostAero;
             internal string Warning;
+            // Degraded boostback aiming. The targeted FAR plan is retried a few
+            // times before the controller falls back to a ballistic estimate,
+            // and that estimate is aimed short of the pad so the default glide
+            // AoA can cover the rest.
+            internal int DegradeAttempts;
+            internal string DegradeReason;
+            internal double DegradeOffsetKm = double.NaN;
+            internal bool DegradeActive;
+            internal double BallisticShortfall = double.NaN;
+            internal double FineStartedUt = double.NaN;
+            internal string CutoffInputs = "";
             internal BoostbackApproach Boost, Glide, Cutoff;
             internal BoostbackFallback Fallback;
             internal BoostbackPrediction Prediction;
@@ -281,12 +292,17 @@ namespace KspRetroLanding
                 snapshot = new RetroTouchdown { Status = "calculating", Waypoint = active.Name };
                 return true;
             }
-            snapshot = new RetroTouchdown { Status = estimate.Touchdown.Status, Waypoint = active.Name,
+            // Use the time the glide was actually published (set when a forecast is
+// accepted), not the time of this read: this snapshot is rebuilt on every
+// physics frame, so a read-time stamp would make each repeat look new.
+                snapshot = new RetroTouchdown { Status = estimate.Touchdown.Status, Waypoint = active.Name,
+                    Published = active.AcceptedGlidePublishedUt,
                 HasPoint = estimate.Touchdown.HasPoint, UsesFar = estimate.Touchdown.UsesFar,
                 Atmospheric = estimate.Touchdown.Atmospheric, Latitude = estimate.Lat, Longitude = estimate.Lon,
                 MissDistance = estimate.MissDistance, MissEast = estimate.MissEast, MissNorth = estimate.MissNorth,
                 MissBearing = double.NaN, Eta = estimate.TotalSeconds,
                 EntrySeconds = estimate.Touchdown.EntrySeconds, LandingSeconds = estimate.Touchdown.LandingSeconds };
+            TrackPrediction(snapshot, active);
             return true;
         }
 
@@ -483,9 +499,25 @@ namespace KspRetroLanding
                 if (active.BoostIgnitionCommitted)
                 {
                     if (BoostbackImpulseRemaining(active) <= 0) cutoff = "impulse_limit";
-                    else if (!coarse && !finishVerifiedHold) cutoff = TargetedLandingGuidance.BoostbackCutoffReason(active.DeliveredMagnitude,
-                        fallback == null ? active.Boost.BoostThrustDeltaV : 0, estimate,
-                        active.CorrectionAt, ref active.CutoffTrend);
+                    else if (!coarse && !finishVerifiedHold)
+                    {
+                        // The FAR forecast is the decision maker. The no-lift
+                        // impact point is only recorded, so it can be compared
+                        // with what Trajectories shows.
+                        BallisticCutoff(active, flight, up, velocity);
+                        // Fine used to live for a single frame because the cutoff
+                        // fired on entry. Hold it off while Fine is still young.
+                        bool fineSettled = !FootprintAtmosphere.Finite(active.FineStartedUt) ||
+                            now - active.FineStartedUt >= TargetedLandingGuidance.FineGuardSeconds;
+                        active.CutoffInputs = estimate == null ? "no_forecast" : string.Format(
+                            System.Globalization.CultureInfo.InvariantCulture, "mag={0:F0};e={1:F0};n={2:F0};ret={3};miss={4:F0}",
+                            Math.Sqrt(estimate.MissEast * estimate.MissEast + estimate.MissNorth * estimate.MissNorth),
+                            estimate.MissEast, estimate.MissNorth, estimate.ReturnOnly ? 1 : 0, estimate.MissDistance);
+                        string verdict = TargetedLandingGuidance.BoostbackCutoffReason(active.DeliveredMagnitude,
+                            fallback == null ? active.Boost.BoostThrustDeltaV : 0, now, estimate,
+                            active.CorrectionAt, ref active.CutoffTrend);
+                        if (fineSettled || verdict == "impulse_limit") cutoff = verdict;
+                    }
                 }
                 if (cutoff != null) BeginBoostbackCutoff(active, cutoff);
                 else if (active.BoostStage == BoostbackStage.Fine && correction?.AfterCorrection != null &&
@@ -567,6 +599,7 @@ namespace KspRetroLanding
                 !controller.TryBoostbackLimits(mask, flight, out minimum, out maximum)) return false;
             if (previous != stage && stage == BoostbackStage.Fine)
             {
+                active.FineStartedUt = now;
                 CancelTargetedSearch(active);
                 active.NextSearch = 0;
                 active.Correction = correction = null;
@@ -644,7 +677,15 @@ namespace KspRetroLanding
         private Vector3d BoostbackDirection(TargetedRecovery active, Vector3d up)
         {
             TargetedBasis(up, out Vector3d east, out Vector3d north);
-            return (east * active.Boost.EastDeltaV + north * active.Boost.NorthDeltaV + up * active.Boost.UpDeltaV).normalized;
+            // Fine tune is a horizontal correction. The planner can return an
+            // upward impulse of the same size as the horizontal one, which
+            // pitched the hull up to 82 degrees above the horizon and saturated
+            // the pitch input on the 00:18 flight. Cap the vertical share.
+            double horizontal = Controller.Norm(active.Boost.EastDeltaV, active.Boost.NorthDeltaV);
+            double upDelta = active.Boost.UpDeltaV;
+            double cap = Math.Max(0.01, horizontal * TargetedLandingGuidance.BoostbackUpShare);
+            if (Math.Abs(upDelta) > cap) upDelta = Math.Sign(upDelta) * cap;
+            return (east * active.Boost.EastDeltaV + north * active.Boost.NorthDeltaV + up * upDelta).normalized;
         }
 
         private void TargetedBasis(Vector3d up, out Vector3d east, out Vector3d north)
@@ -890,6 +931,9 @@ namespace KspRetroLanding
                 GlideHandoffWeight = active.GlideHandoffWeight,
                 GlideCommandAge = now - active.GlideCommandAt,
                 PreferredGlideAoa = active.Glide?.PitchAoa ?? double.NaN,
+                // No reliable powered-attitude estimate exists during boostback,
+                // so the forecast assumes 2.5x the configured coast AoA (-8 -> -20).
+                PoweredAoa = 2.5 * cfg.CoastPitchAoaDegrees,
                 PreferredGlideBank = active.Glide?.GlideBank ?? 0
             };
             active.CapturedAt = now;

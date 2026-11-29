@@ -1,0 +1,63 @@
+/* Console surfaces and plotting colors. Flight semantics do not change with the palette. */
+:root, [data-palette="orbital"] {
+  --ink: #101722;
+  --ink-2: #111b27;
+  --panel: #192330;
+  --panel-2: #233040;
+  --nav: #0c131d;
+  --input: #111b27;
+  --line: #354456;
+  --line-soft: #293747;
+  --paper: #f0f3f9;
+  --muted: #a3b1c4;
+  --cyan: #8bb9ff;
+  --cyan-dim: #4a6b96;
+  --amber: #efc277;
+  --coral: #ff8e85;
+  --green: #7dd7ad;
+  --blue: #91b8f7;
+  --accent-ink: #101b2d;
+  --plot-bg: #111b27;
+  --plot-body: #273c53;
+  --plot-line: #56748f;
+  --track: #70dcd3;
+  --map-target: #c6a0ff;
+  --series-1: #70dcd3;
+  --series-2: #8fb8ff;
+  --series-3: #efc277;
+  --series-4: #bd9bf6;
+  --series-5: #ff9487;
+  --series-6: #7dd7ad;
+  --series-7: #f3a3d2;
+  --series-8: #b2c5d8;
+  --series-9: #ecdf8f;
+  --sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --display: Bahnschrift, "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+[data-palette="graphite"] {
+  --ink: #191b1f; --ink-2: #1b1e23; --panel: #24282e; --panel-2: #30363d;
+  --nav: #13161a; --input: #191d22; --line: #454c55; --line-soft: #363c44;
+  --paper: #f1f2f4; --muted: #b0b5bf; --cyan: #ffb77c; --cyan-dim: #996f4f;
+  --amber: #edcf85; --coral: #ff9199; --green: #88d5b0; --blue: #9fbff3;
+  --accent-ink: #291b10; --plot-bg: #1b1e23; --plot-body: #343d44; --plot-line: #677580;
+}
+[data-palette="tidal"] {
+  --ink: #0d211f; --ink-2: #102824; --panel: #17322e; --panel-2: #20433b;
+  --nav: #0b1b19; --input: #0f2622; --line: #3c5d52; --line-soft: #294b42;
+  --paper: #eff5ec; --muted: #abc3b8; --cyan: #8ad6bc; --cyan-dim: #57937f;
+  --amber: #e9c775; --coral: #ffa18a; --green: #b6d58e; --blue: #99c8eb;
+  --accent-ink: #0b281e; --plot-bg: #102824; --plot-body: #274c45; --plot-line: #638e7c;
+}
+[data-palette="daylight"] {
+  --ink: #edf1f6; --ink-2: #f5f7fa; --panel: #ffffff; --panel-2: #e6ecf3;
+  --nav: #e1e7ef; --input: #f5f7fa; --line: #bec9d6; --line-soft: #dde4ec;
+  --paper: #172638; --muted: #526176; --cyan: #275ea8; --cyan-dim: #86a3c9;
+  --amber: #895709; --coral: #ba3043; --green: #26734b; --blue: #2866aa;
+  --accent-ink: #ffffff; --plot-bg: #f5f7fa; --plot-body: #dbe5ef; --plot-line: #6c86a0;
+  --track: #087970; --map-target: #c6a0ff;
+  --series-1: #087970; --series-2: #285ca6; --series-3: #895709; --series-4: #7940ad;
+  --series-5: #ba3043; --series-6: #26734b; --series-7: #a0337c; --series-8: #526176; --series-9: #767111;
+  color-scheme: light;
+}

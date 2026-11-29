@@ -49,6 +49,11 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         internal string Status, Waypoint;
         internal bool HasPoint, UsesFar, Atmospheric;
         internal double Latitude, Longitude, MissDistance, MissBearing, MissEast, MissNorth, Eta, EntrySeconds, LandingSeconds;
+        // Universal time this snapshot was produced. TrackPrediction uses it to
+        // tell a repeat read of one snapshot from a genuinely new forecast; the
+        // boostback correction timestamp stays constant through the coast and
+        // cannot serve as that identity.
+        internal double Published;
     }
 
     internal sealed class RetroEngineBaySnapshot

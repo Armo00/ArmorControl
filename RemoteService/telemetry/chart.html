@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KSP 飞行遥测</title>
+<style>
+:root{color-scheme:light;--ink:#172b3f;--muted:#465f75;--paper:#f3f6f9;--line:#cbd9e5;--accent:#095d83}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.5 "Instrument Sans","Microsoft YaHei UI",sans-serif}
+main{max-width:1600px;margin:auto;padding:28px clamp(14px,3vw,48px) 40px}
+header{display:flex;gap:24px;align-items:flex-end;justify-content:space-between;border-bottom:2px solid var(--ink);padding-bottom:17px}
+h1{margin:0;font-size:clamp(24px,4vw,41px);line-height:1.16;font-weight:700;letter-spacing:-.025em}
+header p{margin:6px 0 0;color:var(--muted)}.actions,.options{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+button,select{font:inherit;color:var(--ink);background:#fff;border:1px solid #9fb4c6;border-radius:3px;padding:6px 11px}
+button{cursor:pointer}button:hover{background:#e3eef5}button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.options{justify-content:space-between;min-height:48px;color:var(--muted)}.options output{font-variant-numeric:tabular-nums;color:var(--ink)}
+.plots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 18px}
+section{background:white;border:1px solid var(--line);border-top:2px solid #6789a4;min-width:0}
+section h2{margin:0;padding:9px 12px 3px;font-size:15px;line-height:1.5}
+canvas{display:block;width:100%;height:183px;touch-action:pan-y;cursor:crosshair}
+.legend{min-height:33px;display:flex;flex-wrap:wrap;gap:3px 13px;padding:5px 12px;border-top:1px solid #ebf0f5;font-variant-numeric:tabular-nums}
+.key{white-space:nowrap}.swatch{display:inline-block;width:13px;height:3px;vertical-align:middle;margin-right:5px}
+details{margin-top:20px;border-top:1px solid var(--line);padding-top:11px}summary{cursor:pointer;color:var(--accent);font-weight:600}
+.extra-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:9px 0}.extra-actions select{max-width:100%}
+#empty{padding:25px 0;color:var(--muted)}
+@media(max-width:730px){main{padding-top:18px}header{flex-direction:column;align-items:flex-start;gap:12px}.plots{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<header><div><h1 id="vessel">KSP 飞行遥测</h1><p id="duration"></p></div><div class="actions"><button id="reset" type="button">恢复全程</button><button id="png" type="button">导出 PNG</button></div></header>
+<div class="options"><span>游戏时间 T+ 秒 · 拖动框选时间段</span><output id="cursor" aria-live="off"></output></div>
+<div class="plots" id="main-plots"></div>
+<p id="empty" hidden>这段记录没有收到载具遥测。请在 KSP 飞行界面开始一次新采集。</p>
+<details id="extra" hidden><summary>逐台发动机与其他数值通道</summary>
+<div class="extra-actions"><label for="channel">通道</label><select id="channel"></select></div>
+<div class="plots" id="extra-plots"></div></details>
+</main>
+<script type="application/json" id="flight-data">__TELEMETRY_DATA__</script>
+<script>
+const flight = JSON.parse(document.getElementById('flight-data').textContent);
+const colors = ['#176e9e','#ac4c47','#087a66','#8453a3','#9a651a','#ad4e79','#376b53','#5d618f'];
+const wrapped = new Set(['fast.heading','fast.roll','panel.angleOfAttack','panel.angleOfSideslip','final.rollErrorDeg']);
+const grid = '#d4dee8', ink = '#23384e', subdued = '#486177';
+const charts = [];
+const full = Math.max(0.1, flight.duration);
+let view = [0, full], pointer = null, drag = null, frame = 0;
+const plotBounds = (w,h) => [59,13,w-13,h-26];
+const number = value => new Intl.NumberFormat('zh-CN',{maximumFractionDigits: Math.abs(value)<10?2:1}).format(value);
+const axisNumber = value => Math.abs(value)>=1e6?`${number(value/1e6)}M`:
+  Math.abs(value)>=1e4?`${number(value/1e3)}k`:number(value);
+const startIndex = (samples, time) => {
+  let lo=0, hi=samples.length;
+  while(lo<hi){const mid=(lo+hi)>>>1;if(samples[mid][0]<time)lo=mid+1;else hi=mid;}
+  return lo;
+};
+
+function makeChart(parent, title, unit, definitions){
+  const series=definitions.filter(([,key])=>flight.samples[key]?.length).map(([label,key],index)=>({label,key,color:colors[index%colors.length],data:flight.samples[key]}));
+  if(!series.length)return;
+  const section=document.createElement('section');
+  const titleNode=document.createElement('h2'); titleNode.textContent=unit?`${title}  ${unit}`:title;
+  const canvas=document.createElement('canvas'); canvas.setAttribute('aria-label',`${title}与游戏时间折线图`);
+  const legend=document.createElement('div'); legend.className='legend';
+  for(const s of series){
+    const tag=document.createElement('span'); tag.className='key';
+    const swatch=document.createElement('i'); swatch.className='swatch'; swatch.style.background=s.color;
+    const text=document.createElement('span'); text.textContent=s.label;
+    tag.append(swatch,text);legend.append(tag);s.text=text;
+  }
+  section.append(titleNode,canvas,legend); parent.append(section);
+  const chart={section,canvas,title:titleNode.textContent,series}; charts.push(chart);
+  const locate = e => {
+    const rect=canvas.getBoundingClientRect();
+    const [left,,right]=plotBounds(rect.width,rect.height);
+    const frac=Math.min(1,Math.max(0,(e.clientX-rect.left-left)/(right-left)));
+    return view[0]+(view[1]-view[0])*frac;
+  };
+  canvas.addEventListener('pointermove',e=>{pointer=locate(e);drawSoon();});
+  canvas.addEventListener('pointerleave',()=>{if(!drag){pointer=null;drawSoon();}});
+  canvas.addEventListener('pointerdown',e=>{
+    if(e.button!==0 || e.pointerType==='touch')return;
+    pointer=locate(e);drag={from:pointer,clientX:e.clientX};canvas.setPointerCapture(e.pointerId);drawSoon();
+  });
+  canvas.addEventListener('pointerup',e=>{
+    if(drag && Math.abs(e.clientX-drag.clientX)>10){
+      const next=[drag.from,locate(e)].sort((a,b)=>a-b);
+      if(next[1]-next[0]>=.05)view=next;
+    }
+    drag=null;pointer=null;drawSoon();
+  });
+  canvas.addEventListener('pointercancel',()=>{drag=null;pointer=null;drawSoon();});
+}
+
+function scale(values){
+  if(!Number.isFinite(values[0]))return [0,1];
+  const center=(values[0]+values[1])/2;
+  const margin=Math.max((values[1]-values[0])*.07,Math.abs(center)*1e-8,.01);
+  const low=values[0]-margin, high=values[1]+margin;
+  return [values[0]>=0&&values[1]>0?Math.max(0,low):low,high];
+}
+
+function paint(ctx,w,h,chart,interactive){
+  const [left,top,right,bottom]=plotBounds(w,h);
+  const span=view[1]-view[0], tx=t=>left+(t-view[0])/span*(right-left);
+  const limits=[Infinity,-Infinity];
+  const windows=chart.series.map(series=>{
+    const from=Math.max(0,startIndex(series.data, view[0])-1);
+    const to=Math.min(series.data.length,startIndex(series.data,view[1])+1);
+    for(let i=from;i<to;i++){
+      const value=series.data[i][1];limits[0]=Math.min(limits[0],value);limits[1]=Math.max(limits[1],value);
+    }
+    return [series,from,to];
+  });
+  const [min,max]=scale(limits), ty=v=>bottom-(v-min)/(max-min)*(bottom-top);
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);ctx.strokeStyle=grid;ctx.lineWidth=1;
+  ctx.font='11px "Microsoft YaHei UI", sans-serif';ctx.fillStyle=subdued;ctx.textAlign='right';ctx.textBaseline='middle';
+  for(let tick=0;tick<=4;tick++){
+    const y=top+(bottom-top)*tick/4;
+    ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(right,y);ctx.stroke();
+    ctx.fillText(axisNumber(max-(max-min)*tick/4),left-7,y);
+  }
+  const ticks=w<370?3:5;
+  ctx.textBaseline='top';ctx.textAlign='center';
+  for(let tick=0;tick<=ticks;tick++){
+    const x=left+(right-left)*tick/ticks;
+    ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
+    ctx.textAlign=tick===0?'left':tick===ticks?'right':'center';
+    ctx.fillText(number(view[0]+span*tick/ticks),x,bottom+6);
+  }
+  if(min<0 && max>0){ctx.strokeStyle='#90a3b7';ctx.beginPath();ctx.moveTo(left,ty(0));ctx.lineTo(right,ty(0));ctx.stroke();}
+  ctx.save();ctx.beginPath();ctx.rect(left,top,right-left,bottom-top);ctx.clip();
+  for(const [s,from,to] of windows){
+    ctx.strokeStyle=s.color;ctx.fillStyle=s.color;ctx.lineWidth=1.65;ctx.beginPath();
+    let previous=null;
+    for(let i=from;i<to;i++){
+      const current=s.data[i], x=tx(current[0]),y=ty(current[1]);
+      if(!previous || previous[2]!==current[2] || (wrapped.has(s.key)&&Math.abs(previous[1]-current[1])>180))ctx.moveTo(x,y);
+      else ctx.lineTo(x,y);
+      previous=current;
+    }
+    ctx.stroke();
+    if(to-from===1){const only=s.data[from];ctx.beginPath();ctx.arc(tx(only[0]),ty(only[1]),2.5,0,Math.PI*2);ctx.fill();}
+    if(interactive){
+      const i=pointer===null?-1:Math.min(s.data.length-1,startIndex(s.data,pointer));
+      const first=i>0&&Math.abs(s.data[i-1][0]-pointer)<Math.abs(s.data[i][0]-pointer)?i-1:i;
+      s.text.textContent=i<0?s.label:`${s.label}  ${number(s.data[first][1])}`;
+    }
+  }
+  if(interactive&&pointer!==null){
+    if(drag){ctx.fillStyle='rgba(25,107,156,.13)';ctx.fillRect(tx(drag.from),top,tx(pointer)-tx(drag.from),bottom-top);}
+    ctx.strokeStyle='#263c52';ctx.lineWidth=1;ctx.setLineDash([4,3]);ctx.beginPath();ctx.moveTo(tx(pointer),top);ctx.lineTo(tx(pointer),bottom);ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawSoon(){
+  if(frame)return;
+  frame=requestAnimationFrame(()=>{
+    frame=0;
+    document.getElementById('cursor').textContent=pointer===null?'':`T+${number(pointer)} s`;
+    for(const chart of charts){
+      if(!chart.canvas.getClientRects().length)continue;
+      const w=chart.canvas.clientWidth,h=chart.canvas.clientHeight,dpr=Math.min(2,devicePixelRatio||1);
+      if(w<90)continue;
+      chart.canvas.width=w*dpr;chart.canvas.height=h*dpr;
+      const ctx=chart.canvas.getContext('2d');ctx.scale(dpr,dpr);paint(ctx,w,h,chart,true);
+    }
+  });
+}
+
+document.getElementById('vessel').textContent=flight.name;
+document.getElementById('duration').textContent=`${number(flight.duration)} s 游戏时间`;
+const main=document.getElementById('main-plots');
+for(const [title,unit,series] of flight.groups)makeChart(main,title,unit,series);
+document.getElementById('empty').hidden=charts.length>0;
+const extra=document.getElementById('extra');
+const dropdown=document.getElementById('channel');
+const extraPlots=document.getElementById('extra-plots');
+const engines=Object.entries(flight.engineLabels).map(([key,label])=>[label,key]);
+const extraValues=[...engines,...flight.other.map(k=>[k,k])];
+if(extraValues.length){
+  extra.hidden=false;
+  if(engines.length)dropdown.add(new Option('全部发动机实际推力',''));
+  for(const [label,key] of extraValues)dropdown.add(new Option(label,key));
+  const selectChannel=()=>{
+    const key=dropdown.value;
+    for(let i=charts.length-1;i>=0;i--)if(charts[i].section.parentElement===extraPlots)charts.splice(i,1);
+    extraPlots.replaceChildren();
+    const label=flight.engineLabels[key]||key;
+    makeChart(extraPlots,key?label:'逐台发动机实际推力',!key||flight.engineLabels[key]?'kN':'',key?[[label,key]]:engines);
+    drawSoon();
+  };
+  dropdown.addEventListener('change',selectChannel);
+  extra.addEventListener('toggle',()=>{if(extra.open)selectChannel();});
+}
+document.getElementById('reset').addEventListener('click',()=>{view=[0,full];pointer=null;drawSoon();});
+document.getElementById('png').addEventListener('click',()=>{
+  const visible=charts.filter(c=>c.canvas.getClientRects().length);
+  if(!visible.length)return;
+  const output=document.createElement('canvas'),w=700,h=275;
+  output.width=2*w+52;output.height=76+Math.ceil(visible.length/2)*h;
+  const ctx=output.getContext('2d');ctx.fillStyle='#f3f6f9';ctx.fillRect(0,0,output.width,output.height);
+  ctx.fillStyle=ink;ctx.font='bold 25px "Microsoft YaHei UI", sans-serif';ctx.fillText(flight.name,24,32);
+  ctx.font='14px "Microsoft YaHei UI", sans-serif';ctx.fillText(`游戏时间 T+${number(view[0])}–${number(view[1])} s`,24,57);
+  for(const [index,chart] of visible.entries()){
+    const x=24+(index%2)*(w+6),y=71+Math.floor(index/2)*h;
+    ctx.save();ctx.translate(x,y);ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h-10);
+    ctx.fillStyle=ink;ctx.font='bold 15px "Microsoft YaHei UI", sans-serif';ctx.fillText(chart.title,12,23);
+    ctx.save();ctx.translate(0,28);paint(ctx,w,174,chart,false);ctx.restore();
+    let lx=12,ly=218;
+    ctx.font='12px "Microsoft YaHei UI", sans-serif';ctx.textBaseline='middle';
+    for(const s of chart.series){
+      const advance=ctx.measureText(s.label).width+34;
+      if(lx+advance>w-10){lx=12;ly+=16;}
+      if(ly>h-16)break;
+      ctx.fillStyle=s.color;ctx.fillRect(lx,ly-1,13,3);ctx.fillStyle=ink;ctx.fillText(s.label,lx+18,ly);lx+=advance;
+    }
+    ctx.restore();
+  }
+  output.toBlob(blob=>{
+    if(!blob)return;
+    const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='KSP-telemetry.png';link.click();
+    setTimeout(()=>URL.revokeObjectURL(url),4000);
+  });
+});
+window.addEventListener('resize',drawSoon);
+drawSoon();
+</script></body></html>

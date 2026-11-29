@@ -17,21 +17,31 @@
     connection: 'connecting', socket: null, reconnectTimer: null, heartbeatTimer: null,
     vesselSocket: null, vesselReconnectTimer: null, vesselObjectUrl: null,
     reconnectAttempt: 0, liveSince: 0, lastMessageAt: 0, lastTelemetryAt: 0, lastPingAt: 0,
-    lastRegularTelemetryAt: 0, lastPongAt: 0, protocolBlocked: false, previousSample: null,
+    lastRegularTelemetryAt: 0, lastPanelTelemetryAt: 0, lastAutomationAt: 0, contextVesselId: null,
+    lastPongAt: 0, protocolBlocked: false, previousSample: null,
     currentSample: null, regularSample: null, sampleTimes: [], commandSequence: 0, clientId: null,
     structureRevision: 0, recorderSamples: [], recorderDirty: false, recorderRenderedAt: 0,
     recorderGroup: 'trajectory', recorderCursorIndex: null, recorderHiddenFields: new Set(), recorderDomains: null,
     porkchopRevision: 0, porkchopResult: null, porkchopDepartureIndex: 0, porkchopDurationIndex: 0,
-    quietCommands: new Set(), controlTimer: null,
+    quietCommands: new Set(), continuousCommands: new Map(), controlGeneration: 0, controlTimer: null,
     ascentDraft: false, smartAssDraft: false, smartAssPendingTarget: null, smartAssPendingCommandId: null,
     smartAssOffsetStep: 1,
     smartAssActualTarget: 'OFF', serverCapabilities: new Set(), languagePendingCommandId: null,
-    control: { pitch: 0, yaw: 0, roll: 0, throttle: 0, engaged: false, throttleLocked: false }, accessToken,
-    vesselStructure: null, crewSignature: '', selectedPartId: null, highlightedPartId: null, partGroup: 'all',
+    control: { pitch: 0, yaw: 0, roll: 0, throttle: 0, throttleActive: false, engaged: false, throttleLocked: false }, accessToken,
+    vesselStructure: null, crewSignature: '', selectedPartId: null, highlightedPartId: null, recoveryInspection: null, partGroup: 'all',
     targetCatalog: [], targetCatalogSignature: '', selectedTargetId: null, expandedTargets: new Set(), lastAutomation: null,
-    ascentVisual: null, envelopeDraft: false, trajectorySettingsDraft: false, trajectorySettingsPendingCommandId: null,
+    ascentVisual: null, settingEdits: { envelope: new Map(), trajectory: new Map() },
     trajectoryProfileDraft: false, trajectoryTargetDraft: false
   };
+  let rcsIndexRows = [];
+  let inspectedPart = null;
+  let pendingVesselView = null;
+  let structureReceivedAt = -Infinity;
+  let structuralRequest = 0;
+  const rcsEffects = window.ArmorRcs?.create($('#vesselRcsEffects'), () => {
+    if (inspectedPart) updateRcsReadouts(inspectedPart);
+    for (const row of rcsIndexRows) updateIndexReading(row.node, row.part);
+  });
 
   function showToast(message) {
     const toast = $('#toast');
@@ -43,7 +53,6 @@
 
   function setConnectionState(mode, label, detail) {
     state.connection = mode;
-    if (mode !== 'live') renderRetroLanding({});
     const pill = $('#connectionPill');
     pill.classList.remove('is-connecting', 'is-live', 'is-demo', 'is-offline', 'is-stale');
     pill.classList.add(`is-${mode}`);
@@ -67,7 +76,7 @@
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const host = location.host || '127.0.0.1:8765';
     const token = state.accessToken ? `?token=${encodeURIComponent(state.accessToken)}` : '';
-    return `${protocol}//${host}/ws/vessel${token}`;
+    return `${protocol}//${host}/ws/vessel${token}${token ? '&' : '?'}effects=1`;
   }
 
   function vesselViewIsActive() {
@@ -79,6 +88,7 @@
   }
 
   function disconnectVesselImage() {
+    rcsEffects?.clear();
     clearTimeout(state.vesselReconnectTimer);
     state.vesselReconnectTimer = null;
     const socket = state.vesselSocket;
@@ -97,22 +107,51 @@
     try { socket = new WebSocket(vesselSocketUrl()); } catch { return; }
     socket.binaryType = 'blob';
     state.vesselSocket = socket;
+    let metadata = null, decoding = false, queuedFrame = null;
+    // Decode sequentially and coalesce waiting images. Older asynchronous decodes
+    // must never overwrite a newer frame or leak across a closed socket.
+    async function decodeFrames() {
+      if (decoding) return;
+      decoding = true;
+      try {
+        while (queuedFrame && state.vesselSocket === socket) {
+          const frame = queuedFrame; queuedFrame = null;
+          let url;
+          try {
+            // Keep data: URLs for compatibility with the deployed server's CSP.
+            url = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error);
+              reader.readAsDataURL(frame.blob);
+            });
+            const decoded = new Image(); decoded.src = url;
+            await decoded.decode();
+            if (state.vesselSocket !== socket || (frame.metadata && frame.metadata.vesselId !== state.contextVesselId)) continue;
+            const image = $('#vesselRenderImage');
+            image.src = url; state.vesselObjectUrl = url;
+            rcsEffects?.image(frame.metadata);
+            syncVesselRenderSurface(); stage.classList.add('has-image');
+          } catch { if (state.vesselSocket === socket) { stage.classList.remove('has-image'); rcsEffects?.clear(); } }
+        }
+      } finally { decoding = false; }
+    }
     socket.addEventListener('message', event => {
-      // WebSocket binary Blobs are delivered without a media type in Chromium.
-      // Re-wrap every payload so <img> decodes the low-frequency frame as JPEG.
-      const blob = new Blob([event.data], { type: 'image/jpeg' });
-      const image = $('#vesselRenderImage');
-      const reader = new FileReader();
-      reader.addEventListener('load', () => {
-        image.onload = () => { syncVesselRenderSurface(); stage.classList.add('has-image'); };
-        image.onerror = () => stage.classList.remove('has-image');
-        image.src = reader.result;
-      });
-      reader.readAsDataURL(blob);
+      if (state.vesselSocket !== socket) return;
+      if (typeof event.data === 'string') {
+        let message; try { message = JSON.parse(event.data); } catch { return; }
+        if (message.type === 'vessel.image') metadata = message;
+        if (message.type === 'vessel.effects') rcsEffects?.accept(message);
+        return;
+      }
+      queuedFrame = { blob: new Blob([event.data], { type: 'image/jpeg' }), metadata };
+      metadata = null;
+      decodeFrames();
     });
     socket.addEventListener('close', () => {
       resetAscentEdits();
-      if (state.vesselSocket === socket) state.vesselSocket = null;
+      if (state.vesselSocket !== socket) return;
+      state.vesselSocket = null;
+      rcsEffects?.clear();
       if (vesselImageIsDesired() && state.connection === 'live') {
         state.vesselReconnectTimer = setTimeout(connectVesselImage, 1200);
       }
@@ -170,12 +209,15 @@
           return;
         }
         state.clientId = message.clientId;
+        state.structureRevision = 0;
+        setKosAvailability(message.kosTerminalVersion === 1);
         window.ArmorMap?.connect({ supported: message.mapVersion === 1, api: apiUrl,
           send: payload => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(payload)); } });
         state.recorderConnection = (state.recorderConnection || 0) + 1;
         state.recorderRevision = undefined;
         state.recorderSamples = [];
         state.serverCapabilities = new Set(Array.isArray(message.capabilities) ? message.capabilities : []);
+        $('#continuousControlNotice').hidden = supportsContinuousControl();
         updateLanguageControl();
         const quickloadButton = $('#holdQuickload');
         if (quickloadButton) {
@@ -185,7 +227,6 @@
         }
         fetchStructuralData();
         fetchRecorderHistory();
-        if (vesselViewIsActive()) connectVesselImage();
         return;
       }
       if (message.type === 'server.settings') window.ArmorI18n?.followServerLanguage(message.language);
@@ -194,11 +235,16 @@
       if (message.type === 'telemetry.flightPanel') renderFlightPanel(message);
       if (message.type === 'telemetry.automation') renderAutomation(message);
       if (message.type === 'telemetry.map') window.ArmorMap?.accept(message);
+      if (message.type === 'kos.terminal' && socket === state.socket && kosSubscribed) {
+        kosFrame = message;
+        renderKosTerminal();
+      }
       if (message.type === 'vessel.structure') acceptVesselStructure(message);
       if (message.type === 'recorder.sample') acceptRecorderSample(message);
       if (message.type === 'recorder.reset') acceptRecorderRevision(message.revision);
       if (message.type === 'event.context') {
         window.ArmorMap?.context(message.vesselId);
+        if (state.contextVesselId !== (message.vesselId || null)) resetFlightContext(message.vesselId || null);
         state.structureRevision = 0;
         fetchStructuralData();
         fetchRecorderHistory();
@@ -212,6 +258,7 @@
       }
       if (message.type === 'command.ack') {
         acknowledgeAscentSetting(message);
+        acknowledgeSettingFields(message);
         if (message.commandId === state.languagePendingCommandId) {
           state.languagePendingCommandId = null;
           updateLanguageControl();
@@ -223,56 +270,161 @@
           state.smartAssPendingTarget = null;
           state.smartAssPendingCommandId = null;
         }
-        if (message.commandId === state.trajectorySettingsPendingCommandId) {
-          state.trajectorySettingsPendingCommandId = null;
-          state.trajectorySettingsDraft = false;
-        }
-        if (quiet && !message.success && state.control.engaged) disarmContinuousControl(false);
+        const controlGeneration = state.continuousCommands.get(message.commandId);
+        state.continuousCommands.delete(message.commandId);
+        if (!message.success && controlGeneration === state.controlGeneration && state.control.engaged) disarmContinuousControl(true);
         if (!quiet || !message.success) showToast(message.success ? `Command ${message.commandId} Executed` : `Command failed:${message.message}`);
       }
       if (message.type === 'error') showToast(`Server error:${message.message || message.code || 'Unknown error'}`);
     });
     socket.addEventListener('close', () => {
       window.ArmorMap?.disconnect();
+      if (socket === state.socket) setKosAvailability(null);
       state.languagePendingCommandId = null;
       updateLanguageControl();
       clearInterval(state.heartbeatTimer);
       disarmContinuousControl(false);
       state.quietCommands.clear();
+      state.continuousCommands.clear();
       if (state.socket === socket) scheduleReconnect();
     });
     socket.addEventListener('error', () => socket.close());
   }
 
   function acceptTelemetry(message) {
-    if (state.currentSample?.data.vesselId !== message.vesselId) renderRetroLanding({});
     const now = performance.now();
     const previousConnection = state.connection;
+    if (state.contextVesselId !== (message.vesselId || null)) resetFlightContext(message.vesselId || null);
     state.lastTelemetryAt = now;
     state.previousSample = state.currentSample;
     state.currentSample = { receivedAt: now, data: message };
     state.sampleTimes.push(now);
     while (state.sampleTimes.length && state.sampleTimes[0] < now - 1000) state.sampleTimes.shift();
+    setConnectionState('live', 'Live', `${state.sampleTimes.length} Hz · #${message.sequence}`);
     if (previousConnection !== 'live') {
       state.liveSince = now;
+      if (vesselViewIsActive()) connectVesselImage();
       showToast(previousConnection === 'stale' ? 'Live telemetry restored' : 'Connected to ArmorControl game server');
     }
-    setConnectionState('live', 'Live', `${state.sampleTimes.length} Hz · #${message.sequence}`);
     userText($('#activeVesselName'), message.vesselName, 'No active vessel');
     $('#vesselOrdinal').textContent = message.vesselId ? message.vesselId.slice(0, 2).toUpperCase() : '—';
     if (!message.vesselId) {
       $('#currentThrust').textContent = '—';
       $('#localTwr').textContent = '—';
     }
-    updateAscentFlightProgress(message.altitude);
+    if (message.vesselId) updateAscentFlightProgress(message.altitude);
+    else clearFlightReadouts();
+    updateControlDisplay();
+    updateTelemetryHealth(now);
+  }
+
+  function clearFlightReadouts() {
+    $$('#view-flight .readout strong, #view-flight .tape-scale b, #view-flight .tape-scale i, #view-flight .status-strip b, #view-flight .status-strip small, .propulsion-readouts b:not(:has(strong)), .propulsion-readouts small, #view-pannel .fp-row > b, #view-pannel .fp-summary b, .orbit-summary-values b')
+      .forEach(element => { if (element.id !== 'currentThrust') element.textContent = '—'; });
+    // Do not replace the thrust container: it contains the value and its unit.
+    ['currentThrust', 'pitchValue', 'rollValue', 'headingValue', 'missionTime', 'smartPitch', 'smartHeading', 'smartRoll'].forEach(id => { $(`#${id}`).textContent = '—'; });
+    $('#flightSituation').textContent = 'No active vessel';
+    $('#sasHeaderState').textContent = 'SAS —';
+    $('#sasHeaderState').classList.remove('is-on');
+    $('#currentPeriapsis').classList.remove('is-negative');
+    $('.pressure-readout').classList.remove('is-warning', 'is-danger');
+    $('.pressure-readout .limit-bar').hidden = true;
+  }
+
+  function resetFlightContext(vesselId) {
+    state.control.throttleLocked = false;
+    disarmContinuousControl(false);
+    state.contextVesselId = vesselId;
+    structureReceivedAt = -Infinity;
+    state.recoveryInspection = null;
+    if (kosSubscribed) renderKosTerminal();
+    rcsEffects?.reset(vesselId);
+    $('#vesselRenderStage')?.classList.remove('has-image');
+    state.previousSample = state.currentSample = state.regularSample = state.lastAutomation = null;
+    clearLandingObservations();
+    state.lastRegularTelemetryAt = state.lastPanelTelemetryAt = state.lastAutomationAt = 0;
+    Object.values(state.settingEdits).forEach(edits => edits.clear());
+    state.trajectoryProfileDraft = state.trajectoryTargetDraft = false;
+    resetAscentEdits();
+    clearFlightReadouts();
+    $$('.system-switch').forEach(button => {
+      button.classList.remove('is-on');
+      const status = button.querySelector('small');
+      if (status) status.textContent = 'Waiting for vessel state';
+    });
+    $$('.action-pad button').forEach(button => button.classList.remove('is-on'));
+    $$('[data-command="mechjeb.node.executeOne"], [data-command="mechjeb.node.executeAll"], [data-command="mechjeb.node.removeAll"]').forEach(button => { button.disabled = true; });
+    $('#abortNodeExecution').disabled = true;
+    $('.autopilot-state b').textContent = 'Waiting for data';
+    $('.autopilot-state').classList.remove('is-active');
+    state.healthSignature = null;
+    updateTelemetryHealth(performance.now());
+  }
+
+  function updateTelemetryHealth(now) {
+    const hasVessel = Boolean(state.currentSample?.data.vesselId);
+    const fast = hasVessel && now - state.lastTelemetryAt <= 1000;
+    const regular = hasVessel && state.lastRegularTelemetryAt > 0 && now - state.lastRegularTelemetryAt <= 2500;
+    const panel = hasVessel && state.lastPanelTelemetryAt > 0 && now - state.lastPanelTelemetryAt <= 2500;
+    const automation = hasVessel && state.lastAutomationAt > 0 && now - state.lastAutomationAt <= 3500;
+    const fresh = fast && regular && panel && automation;
+    if (state.connection === 'live') $('#connectionState').textContent = !hasVessel ? 'Connected' : fresh ? 'Live' : 'Partial data';
+    const signature = [hasVessel, fast, regular, panel, automation, state.connection].join(':');
+    if (signature === state.healthSignature) return;
+    state.healthSignature = signature;
+    const label = !hasVessel ? 'Waiting for active vessel' : fresh ? 'Data ready' : 'Telemetry delayed';
+    $('#telemetryHealth').textContent = label;
+    $('#telemetryHealth').classList.toggle('is-warning', hasVessel && !fresh);
+    $('#flightPanelState').textContent = label;
+    $('#flightPanelRate').innerHTML = ['Flight', 'Orbit', 'Flight Panel', 'Autopilot'].map((name, index) => `<span>${name}</span>: <span>${[fast, regular, panel, automation][index] ? 'Live' : 'Waiting for data'}</span>`).join(' · ');
+    $('#view-flight').classList.toggle('no-flight', !hasVessel);
+    $('#flightEmptyState').hidden = hasVessel;
+    $('.status-strip').classList.toggle('is-stale-data', !regular || !panel);
+    $('.primary-readouts').classList.toggle('is-stale-data', !fast || !panel);
+    $('.propulsion-readouts').classList.toggle('is-stale-data', !fast || !panel);
+    $('.fp-grid').classList.toggle('is-stale-data', !panel);
+    const controlsReady = fast && state.connection === 'live';
+    $$('.system-switch, .action-pad button').forEach(button => { button.disabled = !controlsReady || !automation; });
+    $('#holdStage').disabled = !controlsReady;
+    updateControlDisplay();
+    if (!automation) {
+      clearLandingObservations();
+      $('#sasHeaderState').textContent = 'SAS —';
+      $('#sasHeaderState').classList.remove('is-on');
+      $('.autopilot-state b').textContent = hasVessel ? 'Telemetry delayed' : 'Waiting for active vessel';
+    }
+    renderHomeTask(automation);
+    for (const group of Object.keys(state.settingEdits)) renderSettingStatus(group);
+  }
+
+  function renderHomeTask(automationFresh = state.lastAutomationAt > 0 && performance.now() - state.lastAutomationAt <= 3500) {
+    const data = state.lastAutomation || {}, hasVessel = Boolean(state.currentSample?.data.vesselId);
+    let name = 'No active autopilot', detail = '', view = 'autopilot', panel = 'smartass';
+    if (!hasVessel || !automationFresh) { name = hasVessel ? 'Telemetry delayed' : 'Waiting for active vessel'; view = ''; }
+    else if (data.suborbitalActive) { name = 'Retro Landing'; detail = data.suborbitalPhase || ''; panel = 'retro-landing'; }
+    else if (data.nodeExecutorEnabled) { name = 'Node execution'; detail = $('#plannedTime').textContent; view = 'planner'; }
+    else if (data.ascentEnabled) { name = 'Ascent guidance'; detail = data.ascentStatus || ''; panel = 'ascent'; }
+    else if (data.landingEnabled) { name = 'MJ Landing'; detail = data.landingStatus || ''; panel = 'landing'; }
+    else if (data.rendezvousEnabled) { name = 'Rendezvous autopilot'; detail = data.rendezvousStatus || ''; panel = 'rendezvous'; }
+    else if (data.dockingEnabled) { name = 'Docking autopilot'; detail = data.dockingStatus || ''; panel = 'docking'; }
+    else if (data.smartAssEnabled && data.smartAssTarget !== 'OFF') { name = 'Smart A.S.S.'; detail = data.smartAssTarget || ''; }
+    else if (data.trajectory?.impactAvailable) { name = 'Predicted impact'; detail = formatDuration(data.trajectory.timeToImpact); view = 'trajectory'; }
+    else if (data.maneuverNodeCount > 0) { name = 'Next maneuver'; detail = $('#plannedTime').textContent; view = 'planner'; }
+    $('#homeTaskName').textContent = name;
+    $('#homeTaskDetail').textContent = detail || '—';
+    const button = $('#homeTaskOpen');
+    button.disabled = !view; button.dataset.openView = view; button.dataset.openPanel = panel;
+    const locked = data.ascentEnabled || data.nodeExecutorEnabled || data.landingEnabled || data.suborbitalActive;
+    $('#controlOwnerState').textContent = !hasVessel || !automationFresh ? 'Waiting for data' : data.suborbitalActive ? 'Throttle: ArmorControl' : locked ? 'Throttle: MechJeb' : 'Throttle: manual';
   }
 
   function acceptRegularTelemetry(message) {
     window.ArmorMap?.regular(message);
+    if (!message.vesselId || message.vesselId !== state.currentSample?.data.vesselId) return;
     state.lastRegularTelemetryAt = performance.now();
     state.regularSample = message;
     renderAscentOrbitReadouts(message);
-    if (state.vesselStructure) renderAerodynamicCenter(state.vesselStructure.aerodynamicCenter);
+    if (vesselViewIsActive() && state.vesselStructure) renderAerodynamicCenter(state.vesselStructure.aerodynamicCenter);
     const kilometers = meters => `${(Number(meters || 0) / 1000).toFixed(1)} km`;
     $('#currentApoapsis').textContent = kilometers(message.apoapsis);
     const plannerApsides = $('#plannerCurrentApsides');
@@ -283,7 +435,9 @@
     pe.textContent = `${periapsisKm < 0 ? '−' : ''}${Math.abs(periapsisKm).toFixed(1)} km`;
     pe.dataset.pe = periapsisKm;
     pe.classList.toggle('is-negative', periapsisKm < 0);
-    $('#periapsisStatus').textContent = periapsisKm < 0 ? 'SUB-ORBITAL' : `T− ${formatDuration(message.timeToPeriapsis)}`;
+    $('#periapsisStatus').textContent = `T− ${formatDuration(message.timeToPeriapsis)}`;
+    $('#homeInclination').textContent = Number.isFinite(message.inclination) ? `${message.inclination.toFixed(3)}°` : '—';
+    $('#homePeriod').textContent = Number.isFinite(message.period) && message.period > 0 && message.eccentricity < 1 ? formatDuration(message.period) : 'N/A';
     const situations = { ORBITING: 'Orbiting', SUB_ORBITAL: 'Suborbital', FLYING: 'Atmospheric flight', LANDED: 'Landed', SPLASHED: 'Splashed', ESCAPING: 'Escaping' };
     $('#flightSituation').textContent = situations[message.situation] || message.situation || 'No active vessel';
     const body = message.body || '—';
@@ -317,6 +471,9 @@
   }
 
   function renderFlightPanel(message) {
+    if (!message.vesselId || message.vesselId !== state.currentSample?.data.vesselId) return;
+    state.lastPanelTelemetryAt = performance.now();
+    $('#orbitalSpeedValue').textContent = Number.isFinite(message.orbitalSpeed) ? Math.round(message.orbitalSpeed).toLocaleString(uiLocale()) : '—';
     $('#ascentActualInclination').textContent = Number.isFinite(message.orbitInclination) ? `${message.orbitInclination.toFixed(3)}°` : '—';
     $('#ascentActualPeriod').textContent = Number.isFinite(message.orbitPeriod) && message.orbitPeriod > 0 && message.orbitEccentricity < 1 ? formatDuration(message.orbitPeriod) : 'N/A';
     const finite = value => Number.isFinite(Number(value));
@@ -366,8 +523,6 @@
     const orbitSummary = $('.fp-row-wide .orbit-summary-values');
     if (orbitSummary && message.currentOrbit) orbitSummary.title = message.currentOrbit;
     renderOrbitSummaries(state.regularSample);
-    $('#flightPanelState').textContent = message.vesselId ? 'Data ready' : 'Waiting for active vessel';
-    $('#flightPanelRate').textContent = 'FAST Live · REGULAR live · MECHJEB live';
     const summary = $$('.fp-summary > div');
     const summaryValues = [
       [message.verticalSpeed, 1], [message.surfaceSpeed, 0], [state.currentSample?.data.altitude / 1000, 2],
@@ -432,10 +587,11 @@
   }
 
   function renderTargetCatalog(message) {
+    const currentChanged = state.lastAutomation?.targetName !== message.targetName || state.lastAutomation?.targetKind !== message.targetKind;
     state.lastAutomation = message;
     const catalog = Array.isArray(message.targetCatalog) ? message.targetCatalog : [];
     const signature = catalog.map(entry => `${entry.id}:${entry.parentId || ''}:${entry.name}`).join('|');
-    if (signature !== state.targetCatalogSignature) {
+    if (signature !== state.targetCatalogSignature || currentChanged) {
       state.targetCatalogSignature = signature;
       state.targetCatalog = catalog;
       const roots = catalog.filter(entry => !entry.parentId);
@@ -448,18 +604,24 @@
     }
     $('#targetCatalogCount').textContent = `${catalog.length} TARGETS`;
     userText($('#targetCurrentName'), message.targetName, 'Not selected');
-    const meters = value => Number(value) > 0 ? `${Number(value).toLocaleString(uiLocale(), { maximumFractionDigits: 1 })} m` : '—';
+    $('#clearTarget').disabled = !message.targetName;
+    const meters = value => message.targetName && Number.isFinite(value) && value >= 0 ? `${value.toLocaleString(uiLocale(), { maximumFractionDigits: 1 })} m` : '—';
     $('#targetDistance').textContent = meters(message.targetDistance);
     $('#targetRelativeSpeed').textContent = Number(message.targetRelativeSpeed) >= 0 && message.targetName ? `${Number(message.targetRelativeSpeed).toFixed(2)} m/s` : '—';
-    $('#targetApoapsis').textContent = Number(message.targetOrbitApoapsis) ? `${(Number(message.targetOrbitApoapsis) / 1000).toFixed(1)} km` : '—';
-    $('#targetPeriapsis').textContent = Number(message.targetOrbitPeriapsis) ? `${(Number(message.targetOrbitPeriapsis) / 1000).toFixed(1)} km` : '—';
+    $('#targetApoapsis').textContent = message.targetName && Number.isFinite(message.targetOrbitApoapsis) ? `${(message.targetOrbitApoapsis / 1000).toFixed(1)} km` : '—';
+    $('#targetPeriapsis').textContent = message.targetName && Number.isFinite(message.targetOrbitPeriapsis) ? `${(message.targetOrbitPeriapsis / 1000).toFixed(1)} km` : '—';
     $('#targetInclination').textContent = message.targetName ? `${Number(message.targetOrbitInclination || 0).toFixed(3)}°` : '—';
-    $('#targetPeriod').textContent = Number(message.targetOrbitPeriod) > 0 ? formatDuration(message.targetOrbitPeriod) : '—';
+    $('#targetPeriod').textContent = message.targetName && Number(message.targetOrbitPeriod) > 0 ? formatDuration(message.targetOrbitPeriod) : '—';
   }
 
   function renderAutomation(message) {
-    if (message.vesselId === state.currentSample?.data.vesselId) renderRetroLanding(message);
+    if (!message.vesselId || message.vesselId !== state.currentSample?.data.vesselId) return;
+    state.lastAutomationAt = performance.now();
     renderTargetCatalog(message);
+    renderRecoveryInventory(message.recoveryEngines, message.vesselId);
+    renderKosRecoveryTarget(message);
+    renderRetroLanding(message);
+    const landingReading = (value, digits, unit) => Number.isFinite(value) ? value.toFixed(digits) + ' ' + unit : '—';
     syncThrottleLock(message);
     renderFlightEnvelope(message);
     renderTrajectoryPrediction(message.trajectory || {});
@@ -497,6 +659,7 @@
     }
     const autopilot = $('.autopilot-state');
     const modes = [];
+    if (message.nodeExecutorEnabled) modes.push('Node execution');
     if (message.ascentEnabled) modes.push('Ascent guidance');
     if (message.suborbitalActive) modes.push('Retro Landing');
     if (message.landingEnabled) modes.push(message.landingAtTarget ? 'Targeted landing' : 'MJ Landing');
@@ -514,6 +677,8 @@
       [message.orbitGeometry?.current || [], message.orbitGeometry?.planned || []], true);
     renderTrajectoryGroundMap(message.trajectory || {});
     $('#abortNodeExecution').disabled = !message.nodeExecutorEnabled;
+    $$('[data-command="mechjeb.node.executeOne"], [data-command="mechjeb.node.executeAll"]').forEach(button => { button.disabled = !maneuverNodeCount || Boolean(message.nodeExecutorEnabled); });
+    $('[data-command="mechjeb.node.removeAll"]').disabled = !maneuverNodeCount;
     state.smartAssTelemetry = message;
     state.smartAssActualTarget = message.smartAssTarget || 'OFF';
     if (state.smartAssPendingTarget && !state.smartAssPendingCommandId && state.smartAssActualTarget === state.smartAssPendingTarget) {
@@ -535,10 +700,11 @@
       return `Smart A.S.S. / <span>${escapeHtml(smartTargetLabels[target] || target)}</span>`;
     }).join(' + ') : 'Not engaged';
     if (autopilot) {
-      autopilot.querySelector('b').innerHTML = message.suborbitalActive || message.mechJebAvailable ? active : 'MechJeb Unavailable';
+      autopilot.querySelector('b').innerHTML = message.mechJebAvailable ? active : 'MechJeb Unavailable';
       autopilot.querySelector('small').textContent = modes.length ? 'MECHJEB CONTROL ACTIVE' : 'MANUAL CONTROL';
       autopilot.classList.toggle('is-active', modes.length > 0);
     }
+    renderHomeTask();
     const ascentPathLabels = { GRAVITYTURN: 'GRAVITY TURN', PVG: 'PRIMER VECTOR GUIDANCE', CLASSIC: 'CLASSIC ASCENT' };
     const ascentPath = String(message.ascentPath || 'GRAVITYTURN').toUpperCase();
     const ascentAltitudeKm = Number(message.ascentDesiredOrbitAltitude || 0) / 1000;
@@ -654,12 +820,16 @@
     $('#landingAutopilotStep').textContent = message.landingStep || 'N/A';
     const descentMode = message.landingDescentMode || 'N/A';
     $('#landingDescentMode').textContent = message.landingUsesAtmosphere ? `${descentMode}（aerodynamic)` : descentMode;
-    $('#landingTimeToLand').textContent = message.landingPredictionReady ? formatDuration(Number(message.landingPredictionTimeToLand || 0)) : '—';
-    $('#landingPredictedCoordinates').textContent = message.landingPredictionReady
-      ? `${Number(message.landingPredictedLatitude || 0).toFixed(4)}°, ${Number(message.landingPredictedLongitude || 0).toFixed(4)}°` : '—';
-    $('#landingPredictedAltitude').textContent = message.landingPredictionReady ? `${Number(message.landingPredictedAltitude || 0).toFixed(1)} m` : '—';
-    $('#landingTargetDifference').textContent = message.landingPredictionReady && message.positionTargetExists
-      ? `${Number(message.landingPredictionTargetDistance || 0).toFixed(1)} m` : '—';
+    const predictsTouchdown = message.landingPredictionReady && landingOutcome === 'LANDED';
+    $('#landingTimeToLand').textContent = predictsTouchdown && Number.isFinite(message.landingPredictionTimeToLand)
+      ? formatDuration(message.landingPredictionTimeToLand) : '—';
+    $('#landingPredictedCoordinates').textContent = predictsTouchdown && Number.isFinite(message.landingPredictedLatitude) && Number.isFinite(message.landingPredictedLongitude)
+      ? `${message.landingPredictedLatitude.toFixed(4)}°, ${message.landingPredictedLongitude.toFixed(4)}°` : '—';
+    $('#landingPredictedAltitude').textContent = predictsTouchdown ? landingReading(message.landingPredictedAltitude, 1, 'm') : '—';
+    const comparable = predictsTouchdown && message.positionTargetExists && 'landingPredictionTargetBearing' in message;
+    $('#landingTargetDifference').textContent = comparable ? landingReading(message.landingPredictionTargetDistance, 1, 'm') : '—';
+    $('#landingTargetBearing').textContent = comparable ? bearingReadout(message.landingPredictionTargetBearing) : '—';
+    $('#landingSurfaceState').textContent = message.recoverySurfaceState || '—';
     $('#landingMaxDrag').textContent = message.landingPredictionReady ? `${Number(message.landingPredictionMaxDrag || 0).toFixed(2)} g` : '—';
     $('#landingDeltaVNeeded').textContent = message.landingPredictionReady ? `${Number(message.landingPredictionDeltaV || 0).toFixed(1)} m/s` : '—';
     $('#landingAerobrakeOrbit').textContent = message.landingPredictionAerobrake
@@ -795,7 +965,10 @@
     if (message.envelopeMinimumThrottle) activeLimits.push('Minimum throttle');
     if (message.envelopePreventOverheat) activeLimits.push('Thermal protection');
     if (message.envelopePreventFlameout) activeLimits.push('Flameout prevention');
-    $('#envelopePrimaryConstraint').textContent = activeLimits.length ? activeLimits.join(' / ') : 'No active limit';
+    // Translate each limit independently; joined labels cannot match a localization key.
+    $('#envelopePrimaryConstraint').innerHTML = activeLimits.length
+      ? activeLimits.map(label => `<span>${escapeHtml(label)}</span>`).join(' / ')
+      : 'No active limit';
     const maxQ = Number(message.envelopeMaximumDynamicPressure || 0) / 1000;
     const maxAcceleration = Number(message.envelopeMaximumAcceleration || 0);
     const minThrottle = Number(message.envelopeMinimumThrottleValue || 0) * 100;
@@ -804,28 +977,339 @@
     $('#envelopeAccelerationLimitReadout').textContent = message.envelopeAcceleration ? `Limit ${maxAcceleration.toFixed(1)} m/s²` : 'Limit disabled';
     $('#envelopeThrottleBandReadout').textContent = `Allowed ${message.envelopeMinimumThrottle ? minThrottle.toFixed(0) : '0'}–${message.envelopeMaximumThrottle ? maxThrottle.toFixed(0) : '100'}%`;
     $('#envelopeThrottleFloor').style.left = `${Math.max(0, Math.min(100, message.envelopeMinimumThrottle ? minThrottle : 0))}%`;
-    if (!state.envelopeDraft) {
-      $('#envelopeLimitQ').checked = Boolean(message.envelopeDynamicPressure);
-      $('#envelopeMaximumQ').value = maxQ.toFixed(1);
-      $('#envelopeLimitAcceleration').checked = Boolean(message.envelopeAcceleration);
-      $('#envelopeMaximumAcceleration').value = maxAcceleration.toFixed(1);
-      $('#envelopeLimitMaximumThrottle').checked = Boolean(message.envelopeMaximumThrottle);
-      $('#envelopeMaximumThrottle').value = maxThrottle.toFixed(0);
-      $('#envelopeLimitMinimumThrottle').checked = Boolean(message.envelopeMinimumThrottle);
-      $('#envelopeMinimumThrottle').value = minThrottle.toFixed(0);
-      $('#envelopePreventOverheat').checked = Boolean(message.envelopePreventOverheat);
-      $('#envelopeTerminalVelocity').checked = Boolean(message.envelopeTerminalVelocity);
-      $('#envelopePreventFlameout').checked = Boolean(message.envelopePreventFlameout);
-      $('#envelopeFlameoutMargin').value = Number(message.envelopeFlameoutSafetyPercent || 0).toFixed(1);
-      $('#envelopePreventUnstableIgnition').checked = Boolean(message.envelopePreventUnstableIgnition);
-      $('#envelopeAutoRcsUllage').checked = Boolean(message.envelopeAutoRcsUllage);
-      $('#envelopeSmoothThrottle').checked = Boolean(message.envelopeSmoothThrottle);
-      $('#envelopeSmoothingTime').value = Number(message.envelopeThrottleSmoothingTime || 0).toFixed(2);
-      $('#envelopeManageIntakes').checked = Boolean(message.envelopeManageIntakes);
-      $('#envelopeDifferentialThrottle').checked = Boolean(message.envelopeDifferentialThrottle);
-      $('#envelopeAutoStage').checked = Boolean(message.autoStage);
-      updateEnvelopeAccelerationEquivalent();
+    syncSettingFields('envelope', message);
+    updateEnvelopeAccelerationEquivalent();
+  }
+
+  function bearingReadout(degrees) {
+    return Number.isFinite(degrees) ? ((Math.round(degrees * 10) / 10 + 360) % 360).toFixed(1) + '°' : '—';
+  }
+
+  function clearLandingObservations() {
+    renderRetroLanding({});
+    renderRecoveryInventory(null);
+    renderKosRecoveryTarget({});
+    for (const id of ['landingSurfaceState', 'landingTimeToLand', 'landingPredictedCoordinates', 'landingPredictedAltitude',
+      'landingTargetDifference', 'landingTargetBearing', 'trajectoryMissDistance', 'trajectoryTargetBearing'])
+      $('#' + id).textContent = '—';
+  }
+
+  function retroReading(value, digits, unit) {
+    return Number.isFinite(value) ? value.toFixed(digits) + unit : '—';
+  }
+
+  function retroKilometers(meters) {
+    return retroReading(meters / 1000, 2, ' km');
+  }
+
+  function retroTouchdownDistance(meters) {
+    if (!Number.isFinite(meters)) return '—';
+    if (meters < 2) return retroReading(meters * 100, 2, ' cm');
+    if (meters < 200) return retroReading(meters, 2, ' m');
+    return retroKilometers(meters);
+  }
+
+  function retroWaypointOffset(value, positive, negative, format = retroKilometers) {
+    if (!Number.isFinite(value)) return '—';
+    const distance = format(Math.abs(value));
+    if (Number.parseFloat(distance) === 0) return distance;
+    const template = value > 0 ? positive : negative;
+    return window.ArmorI18n?.t(template, { distance }) || template.replace('{distance}', distance);
+  }
+
+  function renderRetroLanding(message) {
+    const landing = message.retroLanding;
+    const flight = landing?.flight;
+    const tuning = landing?.tuning;
+    const live = state.connection === 'live' && Boolean(message.vesselId);
+    const phaseLabels = { Coast: 'Coast', Recoast: 'Recoast', EntryBurn: 'Entry burn', Boostback: 'Boostback', Main: 'Main braking',
+      Final: 'Final approach', Yolo: 'Emergency braking', Landed: 'Touchdown' };
+    const updateRequired = live && !landing && !state.serverCapabilities.has('recovery.retro');
+    $('#retroLandingStatus').textContent = landing ? phaseLabels[landing.status] || landing.status || 'Ready' : 'Waiting for data';
+    const note = $('#retroLandingReason');
+    const reason = updateRequired ? 'Retro Landing requires the updated ArmorControl DLL.' : landing?.reason;
+    if (sourceText(note) !== (reason || '')) note.textContent = reason || '';
+    note.hidden = !reason;
+    $('#retroLandingStart').hidden = Boolean(landing?.active);
+    $('#retroLandingStart').disabled = !live || !landing?.canStart;
+    const targeted = landing?.targeted;
+    const supported = state.serverCapabilities.has('recovery.retro.targeted');
+    const vesselSupported = state.serverCapabilities.has('recovery.retro.vessel');
+    const useVessel = vesselSupported && $('#retroTargetSource').value === 'vessel';
+    $('#retroTargetPicker').hidden = Boolean(landing?.active) || !live || !vesselSupported;
+    $('#retroTargetOffsets').hidden = !useVessel;
+    const start = $('#retroTargetedStart');
+    const startLabel = useVessel ? 'Land near target vessel' : 'Land at waypoint';
+    if (sourceText(start) !== startLabel) start.textContent = startLabel;
+    start.dataset.command = useVessel ? 'recovery.retro.vessel.start' : 'recovery.retro.targeted.start';
+    start.dataset.targetVesselId = useVessel ? landing?.vesselTargetId || '' : '';
+    start.hidden = Boolean(landing?.active) || (live && !supported && !vesselSupported);
+    start.disabled = !live || (useVessel ? !landing?.vesselTargetId : !supported || !landing?.canStartTargeted);
+    const actualLanding = landing?.landingResult;
+    const missLabel = targeted?.vesselTarget || actualLanding?.waypoint
+      ? 'Landing target miss distance' : 'Waypoint miss distance';
+    if (sourceText($('#retroMissLabel')) !== missLabel) $('#retroMissLabel').textContent = missLabel;
+    const targetedStatus = $('#retroTargetedStatus');
+    if (targeted) {
+      const stage = { Planning: 'Planning targeted Boostback', Boostback: 'Boostback',
+        Cutoff: 'Boostback cutoff', Recovery: 'Targeted approach' }[targeted.state];
+      const translate = text => window.ArmorI18n?.t(text) || text;
+      const status = targeted.fallback ? 'Standard landing (fallback)' : stage;
+      const offset = targeted.vesselTarget ? [
+        retroWaypointOffset(targeted.eastOffset, 'East {distance}', 'West {distance}', value => retroReading(value, 1, ' m')),
+        retroWaypointOffset(targeted.northOffset, 'North {distance}', 'South {distance}', value => retroReading(value, 1, ' m'))
+      ].join(' / ') : '';
+      targetedStatus.textContent = [targeted.waypoint, offset, status && translate(status),
+        targeted.warning && translate(targeted.warning)].filter(Boolean).join(' · ');
+    } else if (live && useVessel) {
+      const text = 'Select a landed vessel on the current body as the KSP target.';
+      targetedStatus.textContent = landing?.vesselTargetName ||
+        (landing?.canStart && !landing?.vesselTargetId ? (window.ArmorI18n?.t(text) || text) : '');
+    } else {
+      const text = 'Select a navigation waypoint on the current body.';
+      targetedStatus.textContent = live && supported && landing?.canStart && !landing?.canStartTargeted
+        ? (window.ArmorI18n?.t(text) || text) : '';
     }
+    targetedStatus.hidden = !targetedStatus.textContent;
+    $('#retroLandingStop').hidden = !landing?.active;
+    $('#retroLandingStop').disabled = !live;
+    $('#retroIgnition').textContent = retroReading(flight?.ignitionWait, 1, ' s');
+    $('#retroHeight').textContent = retroReading(flight?.height, 1, ' m');
+    $('#retroVerticalSpeed').textContent = retroReading(flight?.verticalSpeed, 1, ' m/s');
+    $('#retroHorizontalSpeed').textContent = retroReading(flight?.horizontalSpeed, 1, ' m/s');
+    $('#retroSurfaceSpeed').textContent = retroReading(flight?.surfaceSpeed, 1, ' m/s') +
+      (Number.isFinite(flight?.entrySpeed) ? ' / ' + retroReading(flight.entrySpeed, 0, ' m/s') : '');
+    $('#retroAoa').textContent = retroReading(flight?.pitchAoa, 1, '°') +
+      (Number.isFinite(flight?.targetAoa) ? ' / ' + retroReading(flight.targetAoa, 1, '°') : '');
+    $('#retroThrottle').textContent = Number.isFinite(message.suborbitalThrottle)
+      ? retroReading(message.suborbitalThrottle * 100, 1, '%') : '—';
+    $('#retroDrag').textContent = retroReading(message.suborbitalDrag, 2, ' m/s²');
+    const footprint = actualLanding || flight?.touchdown;
+    const touchdownLabel = actualLanding ? 'Actual touchdown' : 'Estimated touchdown';
+    if (sourceText($('#retroTouchdownLabel')) !== touchdownLabel) $('#retroTouchdownLabel').textContent = touchdownLabel;
+    const hasPoint = Number.isFinite(footprint?.latitude) && Number.isFinite(footprint?.longitude);
+    $('#retroTouchdown').textContent = hasPoint
+      ? retroReading(footprint.latitude, 5, '°') + ', ' + retroReading(footprint.longitude, 5, '°') : '—';
+    const miss = footprint?.missDistance;
+    const formatMiss = actualLanding ? retroTouchdownDistance : retroKilometers;
+    $('#retroWaypointMiss').textContent = Number.isFinite(miss)
+      ? (footprint.waypoint ? footprint.waypoint + ' · ' : '') + formatMiss(miss) : '—';
+    $('#retroWaypointEast').textContent = retroWaypointOffset(footprint?.missEast, 'East {distance}', 'West {distance}', formatMiss);
+    $('#retroWaypointNorth').textContent = retroWaypointOffset(footprint?.missNorth, 'North {distance}', 'South {distance}', formatMiss);
+    const footprintNote = $('#retroFootprintNote');
+    const statuses = {
+      calculating: 'Calculating touchdown estimate…',
+      waiting_aero: 'Waiting for an aerodynamic sample at the configured coast AoA.',
+      no_plan: 'Touchdown estimate unavailable for the current descent.',
+      horizon: 'Touchdown is outside the estimate window.',
+      hard_contact: 'The estimate predicts a fast contact.',
+      settling: 'Stabilizing on the landing legs.',
+      stable: 'Landing stable.',
+      unsettled: 'Touchdown detected, but the vessel did not settle.',
+      splash: 'Water contact confirmed.',
+      interrupted: 'Stabilization interrupted.'
+    };
+    const parts = [];
+    const footprintStatus = actualLanding ? actualLanding.settling : footprint?.status;
+    if (statuses[footprintStatus]) parts.push(statuses[footprintStatus]);
+    if (hasPoint && footprint.atmospheric && !footprint.far) parts.push('Estimate uses a simplified aerodynamic model.');
+    if (!actualLanding && hasPoint && !Number.isFinite(miss) && !targeted?.vesselTarget) parts.push('Select a KSP navigation waypoint to see the miss distance.');
+    footprintNote.textContent = parts.map(text => window.ArmorI18n?.t(text) || text).join(' ');
+    footprintNote.hidden = parts.length === 0;
+    for (const field of $$('[data-retro-setting]')) {
+      field.disabled = !live || !tuning;
+      if (document.activeElement === field) continue;
+      const actual = tuning?.[field.dataset.retroSetting];
+      if (field.type === 'checkbox') field.checked = actual === true;
+      else field.value = Number.isFinite(actual) ? String(Number(actual.toFixed(8))) : '';
+    }
+    $('#retroAoaRangeWarning').hidden = !tuning || ((tuning.coastPitchMin ?? tuning.coastPitch) <= tuning.coastPitch &&
+      tuning.coastPitch <= (tuning.coastPitchMax ?? tuning.coastPitch));
+    $$('[data-command^="recovery.retro.defaults."]').forEach(button => { button.disabled = !live || !tuning; });
+    renderRetroEngineBay(landing?.engineBay, message.vesselId);
+  }
+
+  function renderRetroEngineBay(bay, vesselId) {
+    const engines = bay?.engines || [];
+    const engineKey = engine => engine.partId + ':' + engine.moduleIndex;
+    const select = $('#retroEngineSelect');
+    const nozzles = $('#retroNozzles');
+    const signature = JSON.stringify([vesselId, engines.map(engine => [engineKey(engine), engine.name, engine.label, engine.nozzles.length])]);
+    if (select.dataset.signature !== signature) {
+      const previous = select.dataset.vessel === vesselId ? select.value : '';
+      select.dataset.signature = signature;
+      select.dataset.vessel = vesselId || '';
+      select.replaceChildren(...engines.map(engine => {
+        const option = new Option(engine.label + ' · ' + engine.name, engineKey(engine));
+        option.setAttribute('data-l10n-skip', '');
+        return option;
+      }));
+      const preferred = engines.find(engine => engine.label === 'C') || engines[0];
+      select.value = engines.some(engine => engineKey(engine) === previous) ? previous : preferred ? engineKey(preferred) : '';
+      nozzles.replaceChildren(...engines.flatMap(engine => engine.nozzles.map((_, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'retro-nozzle';
+        button.textContent = engine.label;
+        button.setAttribute('data-l10n-skip', '');
+        button.setAttribute('aria-label', engine.name + ' · ' + (index + 1));
+        button.addEventListener('click', () => {
+          select.value = engineKey(engine);
+          renderRetroEngineBay(state.lastAutomation?.retroLanding?.engineBay, state.lastAutomation?.vesselId);
+        });
+        return button;
+      })));
+    }
+    select.disabled = engines.length === 0;
+    const distance = Math.max(0.2, bay?.radius || 0);
+    function position(element, point) {
+      element.style.left = (50 + 32 * (point[0] - bay.center[0]) / distance) + '%';
+      element.style.top = (50 - 32 * (point[1] - bay.center[1]) / distance) + '%';
+    }
+    let slot = 0;
+    for (const engine of engines) {
+      const selected = engineKey(engine) === select.value;
+      for (const point of engine.nozzles) {
+        const button = nozzles.children[slot++];
+        position(button, point);
+        button.classList.toggle('is-producing', engine.producing);
+        button.setAttribute('aria-pressed', String(selected));
+      }
+    }
+    const center = $('#retroThrustCenter');
+    center.hidden = !bay?.thrustCenter;
+    if (!center.hidden) position(center, bay.thrustCenter);
+    const mass = $('#retroMassCenter');
+    mass.hidden = !bay?.massCenter;
+    if (!mass.hidden) position(mass, bay.massCenter);
+    const engine = engines.find(item => engineKey(item) === select.value);
+    $('#retroTotalThrust').textContent = retroReading(bay?.thrust, 1, ' kN');
+    $('#retroProducing').textContent = bay ? bay.producing + ' / ' + engines.length : '—';
+    $('#retroCommanded').textContent = bay ? String(bay.commanded) : '—';
+    $('#retroEngineState').textContent = !engine ? '—' : engine.producing ? 'Producing thrust' : engine.commanded ? 'Selected for firing' : 'Off';
+    $('#retroEngineThrust').textContent = retroReading(engine?.thrust, 1, ' kN');
+  }
+
+  function recoveryStructure(vesselId) {
+    const snapshot = pendingVesselView || state.vesselStructure;
+    return vesselId && snapshot?.vesselId === vesselId && vesselId === state.contextVesselId &&
+      state.connection === 'live' && performance.now() - structureReceivedAt <= 3500 ? snapshot : null;
+  }
+
+  function recoveryTvcReadout(controls) {
+    if (!Array.isArray(controls)) return '—';
+    if (!controls.length) return '<span>No TVC</span>';
+    return controls.map(tvc => {
+      const name = tvc.kind === 'kiuUnified' ? 'KIU' : controls.length > 1 ? '#' + Number(tvc.moduleIndex) : '';
+      const prefix = name ? '<span data-l10n-skip>' + name + '</span> · ' : '';
+      let value = '—';
+      if (tvc.available === true && typeof tvc.enabled === 'boolean' && Number.isFinite(tvc.limit) && tvc.limit >= 0 && tvc.limit <= 100)
+        value = tvc.enabled ? Math.round(tvc.limit * 10) / 10 + '%' : '<span>Locked</span>';
+      return prefix + value;
+    }).join('<br>');
+  }
+
+  function renderRecoveryInventory(engines, vesselId) {
+    const panel = $('#recoveryInventory'), body = $('#recoveryEngineRows');
+    panel.hidden = !Array.isArray(engines);
+    if (panel.hidden) {
+      if (body.children.length) body.replaceChildren();
+      delete body.dataset.signature;
+      delete body.dataset.vesselId;
+      return;
+    }
+    if (!panel.open) return;
+    const structure = recoveryStructure(vesselId);
+    const parts = new Map((structure?.parts || []).map(part => [Number(part.id), part]));
+    const signature = JSON.stringify([vesselId, engines.map(engine => [engine.partId, engine.moduleIndex, engine.name])]);
+    if (body.dataset.signature !== signature) {
+      body.dataset.signature = signature;
+      body.dataset.vesselId = vesselId || '';
+      body.innerHTML = engines.map(engine =>
+        `<tr><th scope="row"><button type="button" class="recovery-part" data-recovery-part="${Number(engine.partId)}" data-recovery-module="${Number(engine.moduleIndex)}" title="Show on vessel" disabled><span data-l10n-skip>${escapeHtml(engine.name)}</span><small data-l10n-skip>#${Number(engine.partId)}.${Number(engine.moduleIndex)}</small></button></th><td></td><td></td><td data-l10n-skip></td><td></td><td></td></tr>`).join('');
+    }
+    const labels = { candidate: 'Ignition candidate', firing: 'Producing thrust', armed: 'Armed', flameout: 'Flameout',
+      inactiveMode: 'Inactive mode', shielded: 'Shielded', noRestart: 'Restart disabled',
+      lowFeedPressure: 'Insufficient feed pressure',
+      noIgnitorSupply: 'Insufficient ignition resources', unsettled: 'Unsettled propellant',
+      noIgnitions: 'No airborne ignitions', noFeed: 'No usable propellant feed', fixedBurn: 'Fixed throttle · cannot shut down', unavailable: 'Unavailable' };
+    engines.forEach((engine, index) => {
+      const row = body.rows[index];
+      const part = parts.get(Number(engine.partId));
+      const present = Boolean(part?.engines?.some(module => module.moduleIndex === engine.moduleIndex));
+      row.cells[0].querySelector('button').disabled = !present;
+      const remaining = engine.unlimited === true ? '∞' : Number.isInteger(engine.ignitions) && engine.ignitions >= 0 ? String(engine.ignitions) : '—';
+      const thrust = Number.isFinite(engine.thrustKn) && engine.thrustKn >= 0 ? engine.thrustKn.toFixed(1) + ' kN' : '—';
+      const values = [labels[engine.state] || 'Unavailable', remaining, engine.propellantStatus || '—', recoveryTvcReadout(present ? part.tvcControls : null), thrust];
+      values.forEach((value, i) => {
+        if (row._readings?.[i] === value) return;
+        if (i === 3) row.cells[4].innerHTML = value;
+        else row.cells[i + 1].textContent = value;
+      });
+      row._readings = values;
+    });
+    $('#recoveryNoEngines').hidden = engines.length !== 0;
+  }
+
+  $('#recoveryEngineRows').addEventListener('click', event => {
+    const button = event.target.closest('[data-recovery-part]');
+    if (!button || button.disabled) return;
+    const vesselId = event.currentTarget.dataset.vesselId;
+    const partId = Number(button.dataset.recoveryPart), moduleIndex = Number(button.dataset.recoveryModule);
+    const part = recoveryStructure(vesselId)?.parts.find(p => p.id === partId);
+    if (!part?.engines?.some(module => module.moduleIndex === moduleIndex)) return;
+    state.recoveryInspection = {vesselId, partId, moduleIndex};
+    state.selectedPartId = partId;
+    state.partControlEditingUntil = 0;
+    $('#partSearch').value = '';
+    $('.nav-item[data-view="vessel"]').click();
+    $('.part-quick-groups [data-part-group="engine"]').click();
+    selectVesselPart(partId);
+  });
+
+  function refreshRecoveryInventory() {
+    if ($('#recoveryInventory').open && state.lastAutomation?.vesselId === state.contextVesselId && performance.now() - state.lastAutomationAt <= 3500)
+      renderRecoveryInventory(state.lastAutomation.recoveryEngines, state.contextVesselId);
+  }
+  $('#recoveryInventory').addEventListener('toggle', refreshRecoveryInventory);
+
+  function renderKosRecoveryTarget(message) {
+    const labels = { coordinates: 'Fixed coordinates', waypoint: 'Waypoint', vessel: 'Target vessel', naturalImpact: 'Natural impact point' };
+    const kind = message.kosRecoveryTargetKind;
+    const present = Object.hasOwn(labels, kind) && Number.isFinite(message.kosRecoveryLatitude) && Number.isFinite(message.kosRecoveryLongitude);
+    const lat = message.kosRecoveryReferenceLatitude, lon = message.kosRecoveryReferenceLongitude;
+    const hasReference = Number.isFinite(lat) && Number.isFinite(lon);
+    const hasDesignatedTarget = hasReference || (present && !('kosRecoveryReferenceLatitude' in message) && kind !== 'naturalImpact');
+    const path = message.trajectory;
+    const trajectoryReference = !hasReference && (!present || kind === 'naturalImpact') && Array.isArray(message.recoveryEngines)
+      && path?.available === true && path.targetAvailable === true && path.targetOnVesselBody === true
+      && Number.isFinite(path.targetLatitude) && Number.isFinite(path.targetLongitude);
+    $('#kosRecoveryMonitor').hidden = !present && !hasReference && !trajectoryReference;
+    $('#recoveryTargetHeading').textContent = present || hasReference ? 'ChrisGNC recovery target' : 'Recovery target';
+    $('#kosRecoverySource').textContent = present ? labels[kind] : trajectoryReference ? 'Trajectories' : '—';
+    const native = message.kosRecoveryTargetSource === 'program';
+    const coordinates = (a, b, digits) => `${a.toFixed(digits)}°, ${b.toFixed(digits)}°`;
+    $('#kosRecoveryPositionLabel').textContent = !present && trajectoryReference ? 'Target coordinates'
+      : native ? 'Target coordinates (ChrisGNC)' : 'Target coordinates (kOS display)';
+    $('#kosRecoveryPosition').textContent = present ? coordinates(message.kosRecoveryLatitude, message.kosRecoveryLongitude, native ? 6 : 4)
+      : trajectoryReference ? coordinates(path.targetLatitude, path.targetLongitude, 6) : '—';
+    const separateReference = hasReference && !(present && kind !== 'naturalImpact'
+      && coordinates(lat, lon, 6) === coordinates(message.kosRecoveryLatitude, message.kosRecoveryLongitude, 6));
+    $('#kosRecoveryReferenceRow').hidden = !separateReference && !(present && trajectoryReference);
+    $('#kosRecoveryReferenceLabel').textContent = trajectoryReference ? 'Trajectories target' : 'Offset reference';
+    const nativeReference = ['configuration','program'].includes(message.kosRecoveryReferenceSource);
+    $('#kosRecoveryReference').textContent = hasReference ? coordinates(lat, lon, nativeReference ? 6 : 4)
+      : present && trajectoryReference ? coordinates(path.targetLatitude, path.targetLongitude, 6) : '—';
+    const futureImpact = path?.impactAvailable === true && Number.isFinite(path.timeToImpact) && path.timeToImpact > 0
+      && message.recoverySurfaceState === 'Airborne';
+    const metres = trajectoryReference ? (futureImpact ? path.impactTargetDistance : null) : (hasDesignatedTarget ? message.kosRecoveryMiss : null);
+    const comparable = Number.isFinite(metres) && metres >= 0;
+    $('#kosRecoveryImpact').textContent = (trajectoryReference ? futureImpact : comparable) && path?.impactAvailable
+      && Number.isFinite(path.impactLatitude) && Number.isFinite(path.impactLongitude)
+      ? coordinates(path.impactLatitude, path.impactLongitude, 6) : '—';
+    $('#kosRecoveryMiss').textContent = comparable
+      ? (metres >= 1000 ? (metres / 1000).toFixed(2) + ' km' : Math.round(metres) + ' m') : '—';
+    $('#kosRecoveryBearing').textContent = comparable ? bearingReadout(trajectoryReference ? path.targetImpactBearing : message.kosRecoveryBearing) : '—';
   }
 
   function trajectoryMapPoint(latitude, longitude, origin, radius) {
@@ -843,7 +1327,7 @@
     const svg=$('#trajectoryOrbitChart');
     if (!svg) return;
     if(t.surfaceMapVersion !== 1) {
-      svg.innerHTML='<text x=\"30\" y=\"185\" fill=\"#ffcf73\">New DLL required: legacy trajectory coordinates and speed frame are incorrect</text>';
+      svg.innerHTML='<text x=\"30\" y=\"185\" fill=\"var(--amber)\">New DLL required: legacy trajectory coordinates and speed frame are incorrect</text>';
       return;
     }
     const radius=Number(t.bodyRadius), valid=p=>Array.isArray(p)&&p.length>=2&&p.slice(0,2).every(Number.isFinite)&&Math.abs(p[0])<=90;
@@ -851,7 +1335,7 @@
     const impact=t.impactAvailable ? [t.impactLatitude,t.impactLongitude] : null;
     const paths=(t.groundPaths || []).map(points=>points.filter(valid));
     const origin=valid(target)?target:valid(impact)?impact:paths.find(p=>p.length)?.[0];
-    if(!origin || !(radius>0)) {svg.innerHTML='<text x=\"30\" y=\"185\" fill=\"#8ea8ad\">Waiting for target or impact coordinates</text>';return;}
+    if(!origin || !(radius>0)) {svg.innerHTML='<text x=\"30\" y=\"185\" fill=\"var(--muted)\">Waiting for target or impact coordinates</text>';return;}
     const project=p=>trajectoryMapPoint(p[0],p[1],origin,radius);
     const projected=paths.map(points=>points.map(project));
     const targetXY=valid(target)?project(target):null, impactXY=valid(impact)?project(impact):null;
@@ -863,28 +1347,28 @@
     const minY=Math.min(...bounds.map(p=>p[1])),maxY=Math.max(...bounds.map(p=>p[1]));
     const scale=Math.min(600/Math.max(200,maxX-minX),245/Math.max(200,maxY-minY))*.88;
     const screen=p=>[380+(p[0]-(minX+maxX)/2)*scale,190-(p[1]-(minY+maxY)/2)*scale];
-    let markup='<path d="M720 70V28l-5 10m5-10 5 10" stroke="#d6e6e8" fill="none"/><text x="714" y="20" fill="#d6e6e8">N</text>';
-    for(let x=60;x<710;x+=65)markup+=`<path d="M${x} 65V320" stroke="#24424a" stroke-width=".5"/>`;
-    for(let y=65;y<=320;y+=51)markup+=`<path d="M60 ${y}H710" stroke="#24424a" stroke-width=".5"/>`;
+    let markup='<path d="M720 70V28l-5 10m5-10 5 10" stroke="var(--paper)" fill="none"/><text x="714" y="20" fill="var(--paper)">N</text>';
+    for(let x=60;x<710;x+=65)markup+=`<path d="M${x} 65V320" stroke="var(--line-soft)" stroke-width=".5"/>`;
+    for(let y=65;y<=320;y+=51)markup+=`<path d="M60 ${y}H710" stroke="var(--line-soft)" stroke-width=".5"/>`;
     projected.forEach(points=>{
       let pen=false;
       const d=points.map(p=>{if(!p){pen=false;return '';} const q=screen(p);const command=pen?'L':'M';pen=true;return `${command}${q[0].toFixed(2)} ${q[1].toFixed(2)}`;}).join(' ');
-      if(d)markup+=`<path d="${d}" fill="none" stroke="#67d8d4" stroke-width="2.5"/>`;
+      if(d)markup+=`<path d="${d}" fill="none" stroke="var(--track)" stroke-width="2.5"/>`;
     });
     if(targetXY && impactXY) {
       const a=screen(targetXY),b=screen(impactXY);
-      markup+=`<path d="M${a[0]} ${a[1]}L${b[0]} ${b[1]}" stroke="#ffcf73" stroke-dasharray="5 5" fill="none"/>`;
+      markup+=`<path d="M${a[0]} ${a[1]}L${b[0]} ${b[1]}" stroke="var(--amber)" stroke-dasharray="5 5" fill="none"/>`;
     }
     const marker=(p,label,color,isTarget)=>{
       if(!p)return '';
       const [x,y]=screen(p),textY=isTarget?y-15:y+24;
       return `<g stroke="${color}" stroke-width="2" fill="none"><circle cx="${x}" cy="${y}" r="${isTarget?9:5}"/>${isTarget?`<path d="M${x-14} ${y}h28m-14-14v28"/>`:''}</g><text x="${x}" y="${textY}" text-anchor="middle" fill="${color}">${label}</text>`;
     };
-    markup+=marker(targetXY,'Target','#ffcf73',true)+marker(impactXY,'Predicted impact','#ff7769',false);
+    markup+=marker(targetXY,'Target','var(--amber)',true)+marker(impactXY,'Predicted impact','var(--coral)',false);
     const raw=110/scale, power=10**Math.floor(Math.log10(raw)), unit=[5,2,1].find(n=>n*power<=raw)*power;
     const width=unit*scale, distance=unit>=1000?`${unit/1000} km`:`${unit} m`;
-    markup+=`<path d="M25 342h${width}m-${width}-4v8m${width}-8v8" stroke="#d6e6e8"/><text x="25" y="365" fill="#d6e6e8">${distance}</text>`;
-    if(!projected.some(p=>p.filter(Boolean).length>1))markup+=`<text x="230" y="365" fill="#ffcf73">${t.impactAvailable?'Impact available; trajectory samples not yet received':'Waiting for impact and trajectory'}</text>`;
+    markup+=`<path d="M25 342h${width}m-${width}-4v8m${width}-8v8" stroke="var(--paper)"/><text x="25" y="365" fill="var(--paper)">${distance}</text>`;
+    if(!projected.some(p=>p.filter(Boolean).length>1))markup+=`<text x="230" y="365" fill="var(--amber)">${t.impactAvailable?'Impact available; trajectory samples not yet received':'Waiting for impact and trajectory'}</text>`;
     svg.innerHTML=markup;
   }
 
@@ -892,7 +1376,8 @@
     $('#trajectoryPathStatus').textContent = trajectory.surfaceMapVersion !== 1 ? 'Load the new ArmorControl DLL. Legacy impact coordinates and speeds are hidden because their reference frame is incorrect.'
       : trajectory.pathStatus || ((trajectory.groundPaths || []).some(p=>p.length>1) ? 'Predicted ground track received' : trajectory.impactAvailable ? 'Impact received; no trajectory samples yet.' : 'Waiting for Trajectories. Computation may pause outside map view if Always Update is off.');
     // Older DLLs used inertial speeds and body-relative positions as world coordinates.
-    if (trajectory.surfaceMapVersion !== 1) trajectory = {...trajectory, impactAvailable: false};
+    if (trajectory.surfaceMapVersion !== 1 || !trajectory.available)
+      trajectory = {...trajectory, impactAvailable: false, targetAvailable: false};
     const available = Boolean(trajectory.available);
     $('#trajectoryState').textContent = available ? `Trajectories ${trajectory.version || ''}`.trim() : 'Trajectories Unavailable';
     $('#trajectoryModel').textContent = available ? `Aerodynamic model ${trajectory.aerodynamicModel || 'Waiting for initialization'}` : (trajectory.status || 'Plugin not loaded');
@@ -912,22 +1397,11 @@
       : 'No target set';
     $('#trajectoryMapTarget').textContent = trajectory.targetAvailable ? `${Number(trajectory.targetLatitude).toFixed(5)}°, ${Number(trajectory.targetLongitude).toFixed(5)}°` : 'No target set';
     $('#trajectoryMissDistance').textContent = trajectory.impactAvailable && trajectory.targetAvailable && Number.isFinite(trajectory.impactTargetDistance) ? `${(trajectory.impactTargetDistance/1000).toFixed(2)} km` : '—';
+    $('#trajectoryTargetBearing').textContent = available && trajectory.impactAvailable && trajectory.targetAvailable ? bearingReadout(trajectory.targetImpactBearing) : '—';
     // Coordinates remain in the readouts; never place target/impact at a decorative fixed position.
     $('#trajectoryTargetMarker').hidden = true;
     $('#trajectoryImpactMarker').hidden = true;
-    if (!state.trajectorySettingsDraft) {
-      $('#trajectoryDisplay').checked = Boolean(trajectory.display);
-      $('#trajectoryDisplayInFlight').checked = Boolean(trajectory.displayInFlight);
-      $('#trajectoryAlwaysUpdate').checked = Boolean(trajectory.alwaysUpdate);
-      $('#trajectoryComplete').checked = Boolean(trajectory.complete);
-      $('#trajectoryBodyFixed').checked = Boolean(trajectory.bodyFixed);
-      $('#trajectoryAutoAero').checked = Boolean(trajectory.autoUpdateAero);
-      $('#trajectoryUseCache').checked = Boolean(trajectory.useCache);
-      $('#trajectoryDefaultRetrograde').checked = Boolean(trajectory.defaultRetrograde);
-      $('#trajectoryIntegrationStep').value = Number(trajectory.integrationStep || 0).toFixed(2);
-      $('#trajectoryMaxPatches').value = Number(trajectory.maxPatches || 0).toFixed(0);
-      $('#trajectoryMaxFrames').value = Number(trajectory.maxFramesPerPatch || 0).toFixed(0);
-    }
+    syncSettingFields('trajectory', trajectory);
     if (!state.trajectoryProfileDraft) {
       $('#trajectoryEntryMode').value = trajectory.entryMode || 'VELOCITY';
       $('#trajectoryEntryGrade').value = trajectory.entryRetrograde ? 'RETROGRADE' : 'PROGRADE';
@@ -1160,186 +1634,13 @@
     $('#porkTotal').textContent = Number.isFinite(cost) ? `${cost.toFixed(0)} m/s` : 'No valid solution';
   }
 
-  function retroReading(value, digits, unit) {
-    return Number.isFinite(value) ? value.toFixed(digits) + unit : '—';
-  }
-
-  function retroWaypointOffset(value, positive, negative, inMeters = false) {
-    if (!Number.isFinite(value)) return '—';
-    const magnitude = (Math.abs(value) / (inMeters ? 1 : 1000)).toFixed(inMeters ? 1 : 2);
-    const distance = magnitude + (inMeters ? ' m' : ' km');
-    if (Number(magnitude) === 0) return distance;
-    const template = value > 0 ? positive : negative;
-    return window.ArmorI18n?.t(template, { distance }) || template.replace('{distance}', distance);
-  }
-
-  function renderRetroLanding(message) {
-    const landing = message.retroLanding;
-    const flight = landing?.flight;
-    const tuning = landing?.tuning;
-    const live = state.connection === 'live' && Boolean(message.vesselId);
-    const phaseLabels = { Coast: 'Coast', Recoast: 'Recoast', EntryBurn: 'Entry burn', Boostback: 'Boostback', Main: 'Main braking',
-      Final: 'Final approach', Yolo: 'Emergency braking', Landed: 'Touchdown' };
-    const updateRequired = live && !landing && !state.serverCapabilities.has('recovery.retro');
-    $('#retroLandingStatus').textContent = landing ? phaseLabels[landing.status] || landing.status || 'Ready' : 'Waiting for data';
-    const note = $('#retroLandingReason');
-    const reason = updateRequired ? 'Retro Landing requires the updated ArmorControl DLL.' : landing?.reason;
-    if (sourceText(note) !== (reason || '')) note.textContent = reason || '';
-    note.hidden = !reason;
-    $('#retroLandingStart').hidden = Boolean(landing?.active);
-    $('#retroLandingStart').disabled = !live || !landing?.canStart;
-    const targeted = landing?.targeted;
-    const supported = state.serverCapabilities.has('recovery.retro.targeted');
-    const vesselSupported = state.serverCapabilities.has('recovery.retro.vessel');
-    const useVessel = vesselSupported && $('#retroTargetSource').value === 'vessel';
-    $('#retroTargetPicker').hidden = Boolean(landing?.active) || !live || !vesselSupported;
-    $('#retroTargetOffsets').hidden = !useVessel;
-    const start = $('#retroTargetedStart');
-    const startLabel = useVessel ? 'Land near target vessel' : 'Land at waypoint';
-    if (sourceText(start) !== startLabel) start.textContent = startLabel;
-    start.dataset.command = useVessel ? 'recovery.retro.vessel.start' : 'recovery.retro.targeted.start';
-    start.dataset.targetVesselId = useVessel ? landing?.vesselTargetId || '' : '';
-    start.hidden = Boolean(landing?.active) || (live && !supported && !vesselSupported);
-    start.disabled = !live || (useVessel ? !landing?.vesselTargetId : !supported || !landing?.canStartTargeted);
-    const missLabel = targeted?.vesselTarget ? 'Landing target miss distance' : 'Waypoint miss distance';
-    if (sourceText($('#retroMissLabel')) !== missLabel) $('#retroMissLabel').textContent = missLabel;
-    const targetedStatus = $('#retroTargetedStatus');
-    if (targeted) {
-      const stage = { Planning: 'Planning targeted Boostback', Boostback: 'Boostback',
-        Cutoff: 'Boostback cutoff', Recovery: 'Targeted approach' }[targeted.state];
-      const translate = text => window.ArmorI18n?.t(text) || text;
-      const status = targeted.fallback ? 'Standard landing (fallback)' : stage;
-      const offset = targeted.vesselTarget ? [
-        retroWaypointOffset(targeted.eastOffset, 'East {distance}', 'West {distance}', true),
-        retroWaypointOffset(targeted.northOffset, 'North {distance}', 'South {distance}', true)
-      ].join(' / ') : '';
-      targetedStatus.textContent = [targeted.waypoint, offset, status && translate(status),
-        targeted.warning && translate(targeted.warning)].filter(Boolean).join(' · ');
-    } else if (live && useVessel) {
-      const text = 'Select a landed vessel on the current body as the KSP target.';
-      targetedStatus.textContent = landing?.vesselTargetName ||
-        (landing?.canStart && !landing?.vesselTargetId ? (window.ArmorI18n?.t(text) || text) : '');
-    } else {
-      const text = 'Select a navigation waypoint on the current body.';
-      targetedStatus.textContent = live && supported && landing?.canStart && !landing?.canStartTargeted
-        ? (window.ArmorI18n?.t(text) || text) : '';
-    }
-    targetedStatus.hidden = !targetedStatus.textContent;
-    $('#retroLandingStop').hidden = !landing?.active;
-    $('#retroLandingStop').disabled = !live;
-    $('#retroIgnition').textContent = retroReading(flight?.ignitionWait, 1, ' s');
-    $('#retroHeight').textContent = retroReading(flight?.height, 1, ' m');
-    $('#retroVerticalSpeed').textContent = retroReading(flight?.verticalSpeed, 1, ' m/s');
-    $('#retroHorizontalSpeed').textContent = retroReading(flight?.horizontalSpeed, 1, ' m/s');
-    $('#retroSurfaceSpeed').textContent = retroReading(flight?.surfaceSpeed, 1, ' m/s') +
-      (Number.isFinite(flight?.entrySpeed) ? ' / ' + retroReading(flight.entrySpeed, 0, ' m/s') : '');
-    $('#retroAoa').textContent = retroReading(flight?.pitchAoa, 1, '°') +
-      (Number.isFinite(flight?.targetAoa) ? ' / ' + retroReading(flight.targetAoa, 1, '°') : '');
-    $('#retroThrottle').textContent = Number.isFinite(message.suborbitalThrottle)
-      ? retroReading(message.suborbitalThrottle * 100, 1, '%') : '—';
-    $('#retroDrag').textContent = retroReading(message.suborbitalDrag, 2, ' m/s²');
-    const footprint = flight?.touchdown;
-    const hasPoint = Number.isFinite(footprint?.latitude) && Number.isFinite(footprint?.longitude);
-    $('#retroTouchdown').textContent = hasPoint
-      ? retroReading(footprint.latitude, 5, '°') + ', ' + retroReading(footprint.longitude, 5, '°') : '—';
-    const miss = footprint?.missDistance;
-    $('#retroWaypointMiss').textContent = Number.isFinite(miss)
-      ? (footprint.waypoint ? footprint.waypoint + ' · ' : '') +
-        retroReading(miss / 1000, 2, ' km') : '—';
-    $('#retroWaypointEast').textContent = retroWaypointOffset(footprint?.missEast, 'East {distance}', 'West {distance}');
-    $('#retroWaypointNorth').textContent = retroWaypointOffset(footprint?.missNorth, 'North {distance}', 'South {distance}');
-    const footprintNote = $('#retroFootprintNote');
-    const statuses = {
-      calculating: 'Calculating touchdown estimate…',
-      waiting_aero: 'Waiting for an aerodynamic sample at the configured coast AoA.',
-      no_plan: 'Touchdown estimate unavailable for the current descent.',
-      horizon: 'Touchdown is outside the estimate window.',
-      hard_contact: 'The estimate predicts a fast contact.'
-    };
-    const parts = [];
-    if (footprint?.status && statuses[footprint.status]) parts.push(statuses[footprint.status]);
-    if (hasPoint && footprint.atmospheric && !footprint.far) parts.push('Estimate uses a simplified aerodynamic model.');
-    if (hasPoint && !Number.isFinite(miss) && !targeted?.vesselTarget) parts.push('Select a KSP navigation waypoint to see the miss distance.');
-    footprintNote.textContent = parts.map(text => window.ArmorI18n?.t(text) || text).join(' ');
-    footprintNote.hidden = parts.length === 0;
-    for (const field of $$('[data-retro-setting]')) {
-      field.disabled = !live || !tuning;
-      if (document.activeElement === field) continue;
-      const actual = tuning?.[field.dataset.retroSetting];
-      if (field.type === 'checkbox') field.checked = actual === true;
-      else field.value = Number.isFinite(actual) ? String(Number(actual.toFixed(8))) : '';
-    }
-    $('#retroAoaRangeWarning').hidden = !tuning || ((tuning.coastPitchMin ?? tuning.coastPitch) <= tuning.coastPitch &&
-      tuning.coastPitch <= (tuning.coastPitchMax ?? tuning.coastPitch));
-    $$('[data-command^="recovery.retro.defaults."]').forEach(button => { button.disabled = !live || !tuning; });
-    renderRetroEngineBay(landing?.engineBay, message.vesselId);
-  }
-
-  function renderRetroEngineBay(bay, vesselId) {
-    const engines = bay?.engines || [];
-    const engineKey = engine => engine.partId + ':' + engine.moduleIndex;
-    const select = $('#retroEngineSelect');
-    const nozzles = $('#retroNozzles');
-    const signature = JSON.stringify([vesselId, engines.map(engine => [engineKey(engine), engine.name, engine.label, engine.nozzles.length])]);
-    if (select.dataset.signature !== signature) {
-      const previous = select.dataset.vessel === vesselId ? select.value : '';
-      select.dataset.signature = signature;
-      select.dataset.vessel = vesselId || '';
-      select.replaceChildren(...engines.map(engine => {
-        const option = new Option(engine.label + ' · ' + engine.name, engineKey(engine));
-        option.setAttribute('data-l10n-skip', '');
-        return option;
-      }));
-      const preferred = engines.find(engine => engine.label === 'C') || engines[0];
-      select.value = engines.some(engine => engineKey(engine) === previous) ? previous : preferred ? engineKey(preferred) : '';
-      nozzles.replaceChildren(...engines.flatMap(engine => engine.nozzles.map((_, index) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'retro-nozzle';
-        button.textContent = engine.label;
-        button.setAttribute('data-l10n-skip', '');
-        button.setAttribute('aria-label', engine.name + ' · ' + (index + 1));
-        button.addEventListener('click', () => {
-          select.value = engineKey(engine);
-          renderRetroEngineBay(state.lastAutomation?.retroLanding?.engineBay, state.lastAutomation?.vesselId);
-        });
-        return button;
-      })));
-    }
-    select.disabled = engines.length === 0;
-    const distance = Math.max(0.2, bay?.radius || 0);
-    function position(element, point) {
-      element.style.left = (50 + 32 * (point[0] - bay.center[0]) / distance) + '%';
-      element.style.top = (50 - 32 * (point[1] - bay.center[1]) / distance) + '%';
-    }
-    let slot = 0;
-    for (const engine of engines) {
-      const selected = engineKey(engine) === select.value;
-      for (const point of engine.nozzles) {
-        const button = nozzles.children[slot++];
-        position(button, point);
-        button.classList.toggle('is-producing', engine.producing);
-        button.setAttribute('aria-pressed', String(selected));
-      }
-    }
-    const center = $('#retroThrustCenter');
-    center.hidden = !bay?.thrustCenter;
-    if (!center.hidden) position(center, bay.thrustCenter);
-    const engine = engines.find(item => engineKey(item) === select.value);
-    $('#retroTotalThrust').textContent = retroReading(bay?.thrust, 1, ' kN');
-    $('#retroProducing').textContent = bay ? bay.producing + ' / ' + engines.length : '—';
-    $('#retroCommanded').textContent = bay ? String(bay.commanded) : '—';
-    $('#retroEngineState').textContent = !engine ? '—' : engine.producing ? 'Producing thrust' : engine.commanded ? 'Selected for firing' : 'Off';
-    $('#retroEngineThrust').textContent = retroReading(engine?.thrust, 1, ' kN');
-  }
-
   function sendCommand(name, parameters = {}, quiet = false) {
     const serverSetting = name === 'server.language.set' && state.serverCapabilities.has(name);
     if (!state.socket || state.socket.readyState !== WebSocket.OPEN || (!serverSetting && state.connection !== 'live')) return false;
+    if (!serverSetting && name !== 'game.quicksave.load' && name !== 'vessel.control.release' && !state.currentSample?.data.vesselId) return false;
     const commandId = `${state.clientId || 'client'}-${Date.now()}-${++state.commandSequence}`;
     if (quiet) state.quietCommands.add(commandId);
-    const vesselBinding = name.startsWith('recovery.retro.') ? { expectedVesselId: state.currentSample?.data.vesselId } : {};
-    if (name.startsWith('recovery.retro.') && !vesselBinding.expectedVesselId) return false;
+    const vesselBinding = name.startsWith('recovery.retro.') ? { expectedVesselId: state.currentSample.data.vesselId } : {};
     state.socket.send(JSON.stringify({ type: 'command', commandId, name, sequence: state.commandSequence, ...parameters, ...vesselBinding }));
     return commandId;
   }
@@ -1362,6 +1663,8 @@
   });
 
   async function fetchStructuralData() {
+    const socket = state.socket;
+    const request = ++structuralRequest;
     try {
       const [crewResponse, vesselResponse] = await Promise.all([
         fetch(apiUrl('/api/v1/crew'), { cache: 'no-store' }),
@@ -1369,10 +1672,14 @@
       ]);
       if (!crewResponse.ok || !vesselResponse.ok) return;
       const [crew, vessel] = await Promise.all([crewResponse.json(), vesselResponse.json()]);
-      if (crew.protocol !== 1 || vessel.protocol !== 1) return;
-      state.structureRevision = Math.max(state.structureRevision, Number(vessel.revision || 0));
-      acceptCrewManifest(crew);
-      renderVesselStructure(vessel);
+      if (state.socket !== socket || request !== structuralRequest || crew.protocol !== 1 || vessel.protocol !== 1) return;
+      if (Number(vessel.revision || 0) < state.structureRevision) {
+        // Older servers supply crew only through this HTTP endpoint.
+        if (!Array.isArray((pendingVesselView || state.vesselStructure)?.crew) && crew.vesselId === state.contextVesselId) acceptCrewManifest(crew);
+        return;
+      }
+      if (!Array.isArray(vessel.crew)) acceptCrewManifest(crew);
+      acceptVesselStructure(vessel);
     } catch {
       // The live transport may be an older DLL; retain the last authoritative structure view.
     }
@@ -1420,21 +1727,21 @@
   }
 
   const recorderSeries = {
-    altitudeAsl: { label: 'Altitude ASL', color: '#6bd1cf', axis: 'left', value: raw => raw / 1000, format: value => `${value.toFixed(2)} km` },
-    altitudeTrue: { label: 'True altitude', color: '#85aef2', axis: 'left', value: raw => raw / 1000, format: value => `${value.toFixed(2)} km` },
-    speedSurface: { label: 'Surface speed', color: '#e8b85f', axis: 'left', value: raw => raw, format: value => `${value.toFixed(0)} m/s` },
-    speedOrbital: { label: 'Orbital speed', color: '#a98ff3', axis: 'left', value: raw => raw, format: value => `${value.toFixed(0)} m/s` },
-    dynamicPressure: { label: 'Dynamic pressure Q', color: '#ef796f', axis: 'left', value: raw => raw / 1000, format: value => `${value.toFixed(3)} kPa` },
-    angleOfAttack: { label: 'Angle of attack', color: '#5fd39d', axis: 'right', value: raw => raw, format: value => `${signed(value)}°` },
-    angleOfSideslip: { label: 'Sideslip angle', color: '#f39bce', axis: 'right', value: raw => raw, format: value => `${signed(value)}°` },
-    pitch: { label: 'Pitch angle', color: '#88c2ff', axis: 'left', value: raw => raw, format: value => `${signed(value)}°` },
-    angleOfDisplacement: { label: 'Displacement angle', color: '#66b8aa', axis: 'left', value: raw => raw, format: value => `${signed(value)}°` },
-    gravityLosses: { label: 'Gravity loss', color: '#e8b85f', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
-    dragLosses: { label: 'Drag loss', color: '#ef796f', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
-    steeringLosses: { label: 'Steering loss', color: '#b8a5dc', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
-    deltaVExpended: { label: 'Expended Δv', color: '#7fd0e8', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
-    mass: { label: 'Mass', color: '#d7d9c8', axis: 'left', value: raw => raw, format: value => `${value.toFixed(2)} t` },
-    acceleration: { label: 'G-force', color: '#f5e488', axis: 'right', value: raw => raw, format: value => `${value.toFixed(2)} g` }
+    altitudeAsl: { label: 'Altitude ASL', color: 'var(--series-1)', axis: 'left', value: raw => raw / 1000, format: value => `${value.toFixed(2)} km` },
+    altitudeTrue: { label: 'True altitude', color: 'var(--series-2)', axis: 'left', value: raw => raw / 1000, format: value => `${value.toFixed(2)} km` },
+    speedSurface: { label: 'Surface speed', color: 'var(--series-3)', axis: 'left', value: raw => raw, format: value => `${value.toFixed(0)} m/s` },
+    speedOrbital: { label: 'Orbital speed', color: 'var(--series-4)', axis: 'left', value: raw => raw, format: value => `${value.toFixed(0)} m/s` },
+    dynamicPressure: { label: 'Dynamic pressure Q', color: 'var(--series-5)', axis: 'left', value: raw => raw / 1000, format: value => `${value.toFixed(3)} kPa` },
+    angleOfAttack: { label: 'Angle of attack', color: 'var(--series-6)', axis: 'right', value: raw => raw, format: value => `${signed(value)}°` },
+    angleOfSideslip: { label: 'Sideslip angle', color: 'var(--series-7)', axis: 'right', value: raw => raw, format: value => `${signed(value)}°` },
+    pitch: { label: 'Pitch angle', color: 'var(--series-2)', axis: 'left', value: raw => raw, format: value => `${signed(value)}°` },
+    angleOfDisplacement: { label: 'Displacement angle', color: 'var(--series-1)', axis: 'left', value: raw => raw, format: value => `${signed(value)}°` },
+    gravityLosses: { label: 'Gravity loss', color: 'var(--series-3)', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
+    dragLosses: { label: 'Drag loss', color: 'var(--series-5)', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
+    steeringLosses: { label: 'Steering loss', color: 'var(--series-4)', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
+    deltaVExpended: { label: 'Expended Δv', color: 'var(--series-2)', axis: 'left', value: raw => raw, format: value => `${value.toFixed(1)} m/s` },
+    mass: { label: 'Mass', color: 'var(--series-8)', axis: 'left', value: raw => raw, format: value => `${value.toFixed(2)} t` },
+    acceleration: { label: 'G-force', color: 'var(--series-9)', axis: 'right', value: raw => raw, format: value => `${value.toFixed(2)} g` }
   };
 
   const recorderGroups = {
@@ -1682,31 +1989,6 @@
     renderRecorder(performance.now());
   }
 
-  function settingInputValue(input) {
-    return input.type === 'checkbox' ? input.checked : input.value.trim() === '' ? NaN : Number(input.value);
-  }
-
-  $$('[data-retro-setting]').forEach(input => input.addEventListener('change', () => {
-    const field = input.dataset.retroSetting;
-    const useDefault = (field === 'coastPitchMin' || field === 'coastPitchMax') && input.value.trim() === '' &&
-      input.validity.valid;
-    const raw = useDefault ? 'default' : settingInputValue(input);
-    if (!useDefault && input.type !== 'checkbox' && (!Number.isFinite(raw) || !input.validity.valid ||
-      (['maxG', 'boostbackMaxG', 'entryMaxG', 'boostbackStartAoa', 'boostbackFineKm',
-        'finalSeconds', 'entryAltitudeKm', 'entrySpeed'].includes(field) && raw <= 0))) {
-      showToast('Invalid Retro Landing setting.');
-      return;
-    }
-    if (!sendCommand('recovery.retro.configure', {field, value: String(raw)}, true)) showToast('No live connection; command not sent');
-  }));
-  $('#retroTargetSource').addEventListener('change', () => {
-    const latest = state.lastAutomation;
-    renderRetroLanding(latest && latest.vesselId === state.currentSample?.data.vesselId ? latest : {});
-  });
-  $('#retroEngineSelect').addEventListener('change', () => {
-    renderRetroEngineBay(state.lastAutomation?.retroLanding?.engineBay, state.lastAutomation?.vesselId);
-  });
-
   function escapeHtml(value) {
     return String(value ?? '').replace(/[&<>"']/g, character => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -1875,6 +2157,9 @@
     const parts = Array.isArray(data?.parts) ? data.parts : [];
     const selected = parts.find(part => Number(part.id) === Number(partId));
     if (!selected) return;
+    if (state.recoveryInspection && (state.recoveryInspection.vesselId !== data.vesselId || state.recoveryInspection.partId !== selected.id))
+      state.recoveryInspection = null;
+    inspectedPart = selected;
     if (Number(state.selectedPartId) !== Number(selected.id)) state.partControlEditingUntil = 0;
     state.selectedPartId = selected.id;
     if (Number(state.highlightedPartId) !== Number(selected.id)) {
@@ -1886,8 +2171,8 @@
     userText($('#part-action-title'), selected.title || selected.name);
     const partMeta = `<span data-l10n-skip>${escapeHtml(selected.name || '')}</span> · <span>${Number(selected.stage) < 0 ? 'Unstaged' : `Stage ${Number(selected.stage)}`}</span>`;
     $('#partActionMeta').innerHTML = `${partMeta} · <span>PART ${Number(selected.id)}</span>`;
-    inspector.querySelector('header .eyebrow').textContent = `PART / ${selected.id}`;
-    inspector.querySelector('header small').innerHTML = partMeta;
+    inspector.querySelector(':scope > header .eyebrow').textContent = `PART / ${selected.id}`;
+    inspector.querySelector(':scope > header small').innerHTML = partMeta;
     inspector.querySelector('.part-health').innerHTML = `<div><span>Internal temperature</span><b>${Number(selected.temperature || 0).toFixed(0)} K</b><small>/ ${Number(selected.maximumTemperature || 0).toFixed(0)} K</small></div><div><span>Skin temperature</span><b>${Number(selected.skinTemperature || 0).toFixed(0)} K</b><small>/ ${Number(selected.maximumSkinTemperature || 0).toFixed(0)} K</small></div>`;
     inspector.querySelector('.resource-stack').innerHTML = '<h3>Resources</h3>' + (selected.resources || []).map(resource => {
       const ratio = resource.maximum > 0 ? Math.max(0, Math.min(100, resource.amount / resource.maximum * 100)) : 0;
@@ -1896,11 +2181,139 @@
     const parent = selected.parentId == null ? null : byId.get(selected.parentId);
     const children = parts.filter(part => part.parentId === selected.id).length;
     inspector.querySelector('.part-facts').innerHTML = `<div><dt>Dry mass</dt><dd>${Number(selected.mass || 0).toFixed(3)} t</dd></div><div><dt>Parent part</dt><dd${parent?.title ? ' data-l10n-skip' : ''}>${escapeHtml(parent?.title || 'Root')}</dd></div><div><dt>Child parts</dt><dd>${children}</dd></div><div><dt>Structure revision</dt><dd>#${Number(data.revision || 0)}</dd></div>`;
-    if (!state.partControlEditingUntil || performance.now() > state.partControlEditingUntil) renderPartControls(selected);
+    const focusedControl = document.activeElement;
+    const hasFocusedControl = focusedControl?.matches('[data-engine-limit], [data-tvc-limit], [data-part-action-option]')
+      && Number(focusedControl.dataset.partId) === Number(selected.id);
+    if (!hasFocusedControl && (!state.partControlEditingUntil || performance.now() > state.partControlEditingUntil)) renderPartControls(selected);
+    updateEngineReadouts(selected);
+    updateTvcReadouts(selected);
+    updateRcsReadouts(selected);
     $$('.part-index-item').forEach(button => button.classList.toggle('is-selected', Number(button.dataset.partId) === Number(selected.id)));
     $$('.vehicle-parts .part').forEach(part => part.classList.toggle('selected', Number(part.dataset.partId) === Number(selected.id)));
     $('#vesselSelectedId').textContent = `SELECTED / ${selected.id}`;
     userText($('#vesselSelectedName'), String(selected.title || selected.name || 'PART').toUpperCase().slice(0, 24));
+  }
+
+  const engineStateLabels = { running: 'Producing thrust', idle: '', off: 'Off',
+    flameout: 'Flameout', disabled: 'Inactive mode', unavailable: 'Not operational', unknown: 'Activated · state unavailable' };
+  function engineState(engine) {
+    if (Object.hasOwn(engineStateLabels, engine.operatingState)) return engine.operatingState;
+    // Older DLLs report activation only; do not invent thrust or flameout data.
+    return engine.ignited ? 'unknown' : 'off';
+  }
+  function engineThrust(engine) {
+    return typeof engine.currentThrust === 'number' && Number.isFinite(engine.currentThrust)
+      ? Math.max(0, engine.currentThrust) : null;
+  }
+  function formatEngineThrust(value) {
+    if (value == null) return '—';
+    return value > 0 && value < 1 ? `${(value * 1000).toFixed(2)} N` : `${value.toFixed(2)} kN`;
+  }
+  function engineReadoutHtml(engine) {
+    const kind = engineState(engine);
+    const throttle = typeof engine.currentThrottle === 'number' && Number.isFinite(engine.currentThrottle)
+      ? `${(Math.max(0, Math.min(1, engine.currentThrottle)) * 100).toFixed(1)}%` : '—';
+    const isp = typeof engine.currentIsp === 'number' && Number.isFinite(engine.currentIsp) && engine.currentIsp > 0
+      ? `${engine.currentIsp.toFixed(1)} s` : '—';
+    const detail = [engine.status, engine.statusDetail].map(value => String(value || '').trim()).filter(Boolean).join(' · ');
+    const rf = engine.realFuels;
+    const remaining = rf?.ignitionsUnlimited === true ? '<span>Unlimited</span>'
+      : Number.isInteger(rf?.ignitionsRemaining) && rf.ignitionsRemaining >= 0 ? String(rf.ignitionsRemaining) : '—';
+    const rfReadings = rf ? `<dl class="engine-readings rf-readings"><div><dt>Remaining ignitions</dt><dd>${remaining}</dd></div><div><dt>Propellant status</dt><dd data-l10n-skip>${escapeHtml(rf.propellantStatus || '—')}</dd></div></dl>` : '';
+    const status = kind === 'idle' ? '' : `<div class="engine-status is-${kind}"><i></i><b>${engineStateLabels[kind]}</b></div>`;
+    return `${status}<dl class="engine-readings"><div><dt>Actual thrust</dt><dd>${formatEngineThrust(engineThrust(engine))}</dd></div><div><dt>Engine throttle</dt><dd>${throttle}</dd></div><div><dt>Current specific impulse</dt><dd>${isp}</dd></div></dl>${rfReadings}${detail ? `<p class="engine-native-status"><span>Engine report</span><b data-l10n-skip>${escapeHtml(detail)}</b></p>` : ''}`;
+  }
+  function updateEngineReadouts(part) {
+    for (const engine of part.engines || []) {
+      const button = $(`#partControlStack [data-part-command="vessel.part.engine.setActive"][data-module-index="${Number(engine.moduleIndex)}"]`);
+      if (button) {
+        button.dataset.enabled = engine.ignited ? 'false' : 'true';
+        button.disabled = !(engine.ignited ? engine.canShutdown : engine.canActivate);
+        button.classList.toggle('is-on', Boolean(engine.ignited));
+        const label = engine.ignited ? 'Shut down engine' : 'Activate engine';
+        if (sourceText(button) !== label) button.textContent = label;
+      }
+      const node = $(`#partControlStack [data-engine-readout="${Number(engine.moduleIndex)}"]`);
+      if (!node) continue;
+      const signature = JSON.stringify([engine.operatingState, engine.ignited, engine.currentThrust, engine.currentThrottle, engine.currentIsp, engine.status, engine.statusDetail, engine.realFuels]);
+      if (node.dataset.signature === signature) continue;
+      node.innerHTML = engineReadoutHtml(engine);
+      node.dataset.signature = signature;
+    }
+  }
+  function partIndexTelemetry(part) {
+    if (state.partGroup === 'rcs' || !(part.engines || []).length) {
+      const modules = (part.toggles || []).filter(t => t.kind === 'rcs').map(t => rcsEffects?.module(part.id, t.moduleIndex));
+      if (modules.length) {
+        const known = modules.every(Boolean), active = modules.reduce((sum,m) => sum + (m?.activeNozzles || 0), 0);
+        return `<span>${known ? active ? 'RCS firing' : 'No RCS thrust' : 'Waiting for RCS data'}</span><b>${known ? formatEngineThrust(modules.reduce((sum,m) => sum + m.thrust, 0)) : '—'}</b>`;
+      }
+    }
+    const engines = Array.isArray(part.engines) ? part.engines : [];
+    if (!engines.length) return `<span class="part-thermal">Thermal ${Math.max(0, partHeatRatio(part) * 100).toFixed(0)}%</span>`;
+    const states = engines.map(engineState);
+    const active = states.filter(value => value === 'running').length;
+    const kind = ['flameout', 'unavailable', 'running', 'unknown', 'idle', 'off', 'disabled'].find(value => states.includes(value));
+    const values = engines.map(engineThrust);
+    const thrust = values.every(value => value != null) ? values.reduce((sum, value) => sum + value, 0) : null;
+    const count = engines.length > 1 ? `<small>${active}/${engines.length} producing thrust</small>` : '';
+    return `${kind === 'idle' ? '' : `<span class="engine-status is-${kind}"><i></i><span>${engineStateLabels[kind]}</span></span>`}<b>${formatEngineThrust(thrust)}</b>${count}`;
+  }
+
+  function renderTvcControls(part) {
+    return (part.tvcControls || []).map(tvc => {
+      const available = Boolean(tvc.available) && Number.isFinite(tvc.limit);
+      const limit = available ? Math.max(0, Math.min(100, tvc.limit)) : 0;
+      const shared = tvc.kind === 'kiuUnified' ? `<small>Shared by ${Number(tvc.gimbalCount)} gimbals</small>` : '';
+      return `<div class="part-control-card tvc-control" data-tvc-control="${Number(tvc.moduleIndex)}"><div class="part-control-title"><span><b>TVC <span data-l10n-skip>${escapeHtml(tvc.name || '')}</span></b>${shared}</span><button class="part-toggle${tvc.enabled ? ' is-on' : ''}" data-part-command="vessel.part.gimbal.set" data-module-index="${Number(tvc.moduleIndex)}" data-enabled="${tvc.enabled ? 'false' : 'true'}" ${available ? '' : 'disabled'}>${tvc.enabled ? 'Lock TVC' : 'Unlock TVC'}</button></div><div class="engine-limit"><label><span>TVC limit</span><output>${available ? `${limit.toFixed(0)}%` : '—'}</output></label><input type="range" min="0" max="100" step="1" value="${limit.toFixed(0)}" data-tvc-limit="${Number(tvc.moduleIndex)}" data-part-id="${Number(part.id)}" aria-label="TVC limit" ${available ? '' : 'disabled'}></div></div>`;
+    }).join('');
+  }
+  function updateRcsReadouts(part) {
+    for (const toggle of (part.toggles || []).filter(t => t.kind === 'rcs')) {
+      const node = $(`#partControlStack [data-rcs-readout="${Number(toggle.moduleIndex)}"]`);
+      if (!node) continue;
+      const module = rcsEffects?.module(part.id, toggle.moduleIndex);
+      const count = module ? `${module.activeNozzles} / ${module.nozzleCount}` : '—';
+      const markup = `<dl class="engine-readings"><div><dt>Firing nozzles</dt><dd>${count}</dd></div><div><dt>Actual thrust</dt><dd>${module ? formatEngineThrust(module.thrust) : '—'}</dd></div></dl>`;
+      if (node._rcsMarkup !== markup) { node.innerHTML = markup; node._rcsMarkup = markup; }
+    }
+  }
+  function updateTvcReadouts(part) {
+    for (const tvc of part.tvcControls || []) {
+      const card = $(`#partControlStack [data-tvc-control="${Number(tvc.moduleIndex)}"]`);
+      if (!card) continue;
+      const available = Boolean(tvc.available) && Number.isFinite(tvc.limit);
+      const button = card.querySelector('[data-part-command]');
+      button.disabled = !available;
+      button.classList.toggle('is-on', Boolean(tvc.enabled));
+      button.dataset.enabled = tvc.enabled ? 'false' : 'true';
+      const label = tvc.enabled ? 'Lock TVC' : 'Unlock TVC';
+      if (sourceText(button) !== label) button.textContent = label;
+      const slider = card.querySelector('[data-tvc-limit]');
+      slider.disabled = !available;
+      if (document.activeElement === slider || performance.now() < Number(slider._tvcDraftUntil || 0)) continue;
+      slider.value = String(available ? Math.max(0, Math.min(100, tvc.limit)) : 0);
+      card.querySelector('output').textContent = available ? `${Number(slider.value).toFixed(0)}%` : '—';
+    }
+  }
+  function updateIndexReading(node, part) {
+    const markup = partIndexTelemetry(part);
+    if (node._telemetryMarkup === markup) return;
+    node.innerHTML = markup;
+    node._telemetryMarkup = markup;
+  }
+
+  function updatePartIndexTelemetry(parts) {
+    rcsIndexRows = [];
+    const byId = new Map(parts.map(part => [Number(part.id), part]));
+    $$('#partIndexList [data-part-id]').forEach(button => {
+      const part = byId.get(Number(button.dataset.partId));
+      const node = button.querySelector('.part-index-telemetry');
+      if (!part || !node) return;
+      updateIndexReading(node, part);
+      if ((state.partGroup === 'rcs' || !part.engines?.length) && part.toggles?.some(t => t.kind === 'rcs'))
+        rcsIndexRows.push({ node, part });
+    });
   }
 
   function renderPartControls(part) {
@@ -1908,7 +2321,7 @@
       const labels = { rcs: 'RCS', light: 'Lights', gear: 'Landing gear', cargo: 'Cargo bay door',
         clamp: 'Launch clamp', parachute: 'Parachute', radiator: 'Radiator', fairing: 'Fairing',
         decoupler: 'Decoupler', docking: 'Docking ports', b9: 'B9 Part Switch', generator: 'Generator',
-        reactor: 'Nuclear reactor', converter: 'Resource converter', control: 'Control reference' };
+        reactor: 'Nuclear reactor', converter: 'Resource converter', control: 'Control reference', solar: 'Solar panels' };
       return `<span>${escapeHtml(labels[kind] || kind || 'Module')}</span>${status ? ` · <span>${escapeHtml(status)}</span>` : ''} · <span>MODULE ${Number(index)}</span>`;
     };
     const engines = Array.isArray(part.engines) ? part.engines : [];
@@ -1917,14 +2330,15 @@
     const engineCards = engines.map((engine, ordinal) => {
       const limit = Math.max(0, Math.min(100, Number(engine.thrustLimit ?? 100)));
       const name = engine.name || engine.engineId || `ENGINE ${ordinal + 1}`;
-      const gimbal = Number(engine.gimbalModuleIndex) >= 0
+      const gimbal = Array.isArray(part.tvcControls) ? '' : Number(engine.gimbalModuleIndex) >= 0
         ? `<button class="part-toggle${engine.gimbalEnabled ? ' is-on' : ''}" data-part-command="vessel.part.gimbal.set" data-module-index="${Number(engine.gimbalModuleIndex)}" data-enabled="${engine.gimbalEnabled ? 'false' : 'true'}">GIMBAL ${engine.gimbalEnabled ? 'ON' : 'OFF'}</button>` : '<button class="part-toggle" disabled>NO GIMBAL</button>';
-      return `<div class="part-control-card engine-control"><div class="part-control-title"><span><b data-l10n-skip>${escapeHtml(name)}</b><small>ENGINE ${ordinal + 1} · MODULE ${Number(engine.moduleIndex)}</small></span><button class="part-toggle${engine.ignited ? ' is-on' : ''}" data-part-command="vessel.part.engine.setActive" data-module-index="${Number(engine.moduleIndex)}" data-enabled="${engine.ignited ? 'false' : 'true'}" ${(engine.ignited ? engine.canShutdown : engine.canActivate) ? '' : 'disabled'}>${engine.ignited ? 'Running' : 'Off'}</button></div><div class="engine-limit"><label><span>Thrust limiter · live</span><output>${limit.toFixed(0)}%</output></label><input type="range" min="0" max="100" step="1" value="${limit.toFixed(0)}" data-engine-limit="${Number(engine.moduleIndex)}" data-part-id="${Number(part.id)}" aria-label="${escapeHtml(name)} Thrust limit"></div><div class="engine-switches">${gimbal}<span></span></div></div>`;
+      return `<div class="part-control-card engine-control${state.recoveryInspection?.moduleIndex === engine.moduleIndex ? ' is-inspected' : ''}"><div class="part-control-title"><span><b data-l10n-skip>${escapeHtml(name)}</b><small>ENGINE ${ordinal + 1} · MODULE ${Number(engine.moduleIndex)}</small></span><button class="part-toggle${engine.ignited ? ' is-on' : ''}" data-part-command="vessel.part.engine.setActive" data-module-index="${Number(engine.moduleIndex)}" data-enabled="${engine.ignited ? 'false' : 'true'}" ${(engine.ignited ? engine.canShutdown : engine.canActivate) ? '' : 'disabled'}>${engine.ignited ? 'Shut down engine' : 'Activate engine'}</button></div><div class="engine-live" data-engine-readout="${Number(engine.moduleIndex)}"></div><div class="engine-limit"><label><span>Thrust limiter · live</span><output>${limit.toFixed(0)}%</output></label><input type="range" min="0" max="100" step="1" value="${limit.toFixed(0)}" data-engine-limit="${Number(engine.moduleIndex)}" data-part-id="${Number(part.id)}" aria-label="${escapeHtml(name)} Thrust limit"></div><div class="engine-switches">${gimbal}<span></span></div></div>`;
     }).join('');
     const labels = { rcs: ['RCS Thruster', 'Enable', 'Deactivate'], light: ['Lights', 'On', 'Off'], gear: ['Landing gear', 'Deploy', 'Retract'], cargo: ['Cargo bay door', 'Open', 'Closed'] };
     const toggleCards = toggles.map(toggle => {
       const label = labels[toggle.kind] || [toggle.name || toggle.kind, 'On', 'Off'];
-      return `<div class="part-control-card"><div class="part-control-title"><span><b>${escapeHtml(toggle.name || label[0])}</b><small>${moduleMeta(toggle.kind, toggle.moduleIndex, toggle.transitioning ? 'Moving' : '')}</small></span><button class="part-toggle${toggle.enabled ? ' is-on' : ''}" data-part-command="vessel.part.${escapeHtml(toggle.kind)}.set" data-module-index="${Number(toggle.moduleIndex)}" data-enabled="${toggle.enabled ? 'false' : 'true'}" ${toggle.transitioning ? 'disabled' : ''}>${toggle.enabled ? label[1] : label[2]}</button></div></div>`;
+      const buttonLabel = toggle.kind === 'rcs' ? (toggle.enabled ? label[2] : label[1]) : (toggle.enabled ? label[1] : label[2]);
+      return `<div class="part-control-card"><div class="part-control-title"><span><b>${escapeHtml(toggle.name || label[0])}</b><small>${moduleMeta(toggle.kind, toggle.moduleIndex, toggle.transitioning ? 'Moving' : '')}</small></span><button class="part-toggle${toggle.enabled ? ' is-on' : ''}" data-part-command="vessel.part.${escapeHtml(toggle.kind)}.set" data-module-index="${Number(toggle.moduleIndex)}" data-enabled="${toggle.enabled ? 'false' : 'true'}" ${toggle.transitioning ? 'disabled' : ''}>${buttonLabel}</button></div>${toggle.kind === 'rcs' ? `<div class="rcs-live" data-rcs-readout="${Number(toggle.moduleIndex)}"></div>` : ''}</div>`;
     }).join('');
     const actionCards = actions.map(action => {
       const options = Array.isArray(action.options) ? action.options : [];
@@ -1937,7 +2351,13 @@
       const button = `<button class="part-action-button${action.active ? ' is-active' : ''}${danger ? ' is-danger' : ''}" data-part-action="${escapeHtml(action.command || '')}" data-module-index="${Number(action.moduleIndex)}" ${action.available && action.command ? '' : 'disabled'}>${escapeHtml(action.commandLabel || 'Not actionable')}</button>`;
       return `<div class="part-control-card part-module-action${options.length ? ' has-options' : ''}"><div class="part-control-title"><span><b>${escapeHtml(action.name || action.kind)}</b><small>${moduleMeta(action.kind, action.moduleIndex, action.status || 'Waiting for state')}</small></span></div>${optionControl}${button}</div>`;
     }).join('');
-    $('#partControlStack').innerHTML = engineCards + toggleCards + actionCards || '<p class=\"part-control-empty\">This part has no remotely controllable devices</p>';
+    const stack = $('#partControlStack');
+    const markup = engineCards + renderTvcControls(part) + toggleCards + actionCards || '<p class="part-control-empty">This part has no remotely controllable devices</p>';
+    const key = `${state.vesselStructure?.vesselId}:${part.id}`;
+    // Retain button identity across telemetry refreshes, including touch clicks.
+    if (stack._controlsKey === key && stack._controlsMarkup === markup) return;
+    stack.innerHTML = markup;
+    stack._controlsKey = key; stack._controlsMarkup = markup;
     $('#partControlStack').querySelectorAll('[data-part-command], [data-part-action]').forEach(button => {
       button.dataset.partId = String(part.id);
     });
@@ -1980,11 +2400,16 @@
       return terms.some(term => String(term || '').toLowerCase().includes(query));
     }) : grouped;
     $('#partIndexList').innerHTML = visible.map(part => {
-      const heat = Math.max(0, partHeatRatio(part) * 100);
       const stage = Number(part.stage) < 0 ? 'Unstaged' : `STAGE ${Number(part.stage)}`;
-      return `<button class="part-index-item${Number(part.id) === Number(state.selectedPartId) ? ' is-selected' : ''}" data-part-id="${Number(part.id)}"><span><b data-l10n-skip>${escapeHtml(part.title || part.name)}</b><small><span data-l10n-skip>${escapeHtml(part.name)}</span> · <span>${stage}</span></small></span><em>${heat.toFixed(0)}%</em></button>`;
+      return `<button class="part-index-item${Number(part.id) === Number(state.selectedPartId) ? ' is-selected' : ''}" data-part-id="${Number(part.id)}"><span><b data-l10n-skip>${escapeHtml(part.title || part.name)}</b><small><span data-l10n-skip>${escapeHtml(part.name)}</span> · <span>${stage}</span></small></span><span class="part-index-telemetry"></span></button>`;
     }).join('') || '<div class=\"part-index-item\"><span><b>No matching parts</b><small>Adjust search filters</small></span></div>';
     $$('.part-index-item[data-part-id]').forEach(button => button.addEventListener('click', () => selectVesselPart(Number(button.dataset.partId))));
+    updatePartIndexTelemetry(visible);
+  }
+
+  function partHeatClass(part) {
+    const ratio = partHeatRatio(part);
+    return ratio < .8 ? 0 : Math.min(5, 1 + Math.floor((ratio - .8) / .04));
   }
 
   function renderVesselDiagram(parts) {
@@ -2020,34 +2445,59 @@
     }).join('');
     $('#vehicleParts').innerHTML = parts.map(part => {
       const position = positions.get(Number(part.id));
-      const heatClass = partHeatRatio(part) < .8 ? 0 : Math.min(5, 1 + Math.floor((partHeatRatio(part) - .8) / .04));
-      return `<circle class="part heat-${heatClass}" data-part-id="${Number(part.id)}" cx="${position.x.toFixed(1)}" cy="${position.y.toFixed(1)}" r="8"><title>${escapeHtml(part.title || part.name)}</title></circle>`;
+      const heatClass = partHeatClass(part);
+      const selected = Number(part.id) === Number(state.selectedPartId) ? ' selected' : '';
+      return `<circle class="part heat-${heatClass}${selected}" data-part-id="${Number(part.id)}" cx="${position.x.toFixed(1)}" cy="${position.y.toFixed(1)}" r="8"><title>${escapeHtml(part.title || part.name)}</title></circle>`;
     }).join('');
     $$('.vehicle-parts .part').forEach(part => part.addEventListener('click', () => selectVesselPart(Number(part.dataset.partId))));
   }
 
   function acceptVesselStructure(data) {
-    const parts = Array.isArray(data.parts) ? data.parts : [];
-    const previous = state.vesselStructure;
+    structureReceivedAt = performance.now();
     // Older running DLLs do not include crew in vessel.structure; keep the
     // authoritative HTTP manifest until the updated transport is loaded.
     if (Array.isArray(data.crew)) acceptCrewManifest(data);
+    state.structureRevision = Math.max(state.structureRevision, Number(data.revision || 0));
+    if (!vesselViewIsActive()) {
+      pendingVesselView = data;
+      return;
+    }
+    updateVisibleVessel(data);
+  }
+
+  function updateVisibleVessel(data) {
+    pendingVesselView = null;
+    const parts = Array.isArray(data.parts) ? data.parts : [];
+    const previous = state.vesselStructure;
     const topologyChanged = !previous
       || previous.vesselId !== data.vesselId
       || !Array.isArray(previous.parts)
       || previous.parts.length !== parts.length
       || previous.parts.some((part, index) => Number(part.id) !== Number(parts[index]?.id)
         || Number(part.parentId) !== Number(parts[index]?.parentId));
-    state.structureRevision = Math.max(state.structureRevision, Number(data.revision || 0));
     if (topologyChanged) {
       renderVesselStructure(data);
       return;
     }
     state.vesselStructure = data;
+    updatePartIndexTelemetry(parts);
     renderAerodynamicCenter(data.aerodynamicCenter);
     $('#vesselPartCount').textContent = `${parts.length} PARTS`;
     selectVesselPart(state.selectedPartId);
-    if ($('#vehicleSvg') && !$('#vehicleSvg').hidden) renderVesselDiagram(parts);
+    if (!$('#vehicleSvg').hidden) {
+      // The membership and order of parts were checked above. Only heat changes
+      // on the existing nodes; retain the edges, event handlers and selection.
+      const nodes = $('#vehicleParts').children;
+      for (let i = 0; i < nodes.length; i++) {
+        const title = parts[i].title || parts[i].name;
+        if (title !== (previous.parts[i].title || previous.parts[i].name)) nodes[i].firstElementChild.textContent = title || '';
+        const color = 'heat-' + partHeatClass(parts[i]);
+        if (!nodes[i].classList.contains(color)) {
+          const old = [...nodes[i].classList].find(c => c.startsWith('heat-'));
+          nodes[i].classList.replace(old, color);
+        }
+      }
+    }
   }
 
   function renderVesselStructure(data) {
@@ -2056,11 +2506,14 @@
     renderAerodynamicCenter(data.aerodynamicCenter);
     $('#vesselPartCount').textContent = `${parts.length} PARTS`;
     if (!parts.length) {
+      rcsIndexRows = [];
+      inspectedPart = null;
       state.selectedPartId = null;
       state.highlightedPartId = null;
       userText($('#part-action-title'), null, 'No active vessel');
       $('#partActionMeta').textContent = 'Waiting for selectable parts';
       $('#partControlStack').innerHTML = '<p class=\"part-control-empty\">No controllable parts</p>';
+      $('#partControlStack')._controlsKey = null;
       $('#vehicleConnections').innerHTML = '';
       $('#vehicleParts').innerHTML = '';
       $('#partIndexList').innerHTML = '<div class=\"part-index-item\"><span><b>No active vessel</b></span></div>';
@@ -2091,19 +2544,41 @@
     })) showToast('No live connection; group command not sent');
   });
   $('#partControlStack').addEventListener('pointerdown', event => {
-    if (event.target.matches('[data-engine-limit], [data-part-action-option]')) state.partControlEditingUntil = performance.now() + 60000;
+    if (event.target.closest('button')) {
+      state.partButtonPointerId = event.pointerId;
+      state.partControlEditingUntil = performance.now() + 60000;
+    }
+    if (event.target.matches('[data-engine-limit], [data-tvc-limit], [data-part-action-option]')) state.partControlEditingUntil = performance.now() + 60000;
   });
   $('#partControlStack').addEventListener('pointerup', event => {
-    if (event.target.matches('[data-engine-limit]')) state.partControlEditingUntil = performance.now() + 800;
+    if (event.target.closest('button')) state.partControlEditingUntil = performance.now() + 800;
+    if (event.target.matches('[data-engine-limit], [data-tvc-limit]')) state.partControlEditingUntil = performance.now() + 800;
+  });
+  $('#partControlStack').addEventListener('pointercancel', event => {
+    if (event.target.closest('button')) state.partControlEditingUntil = performance.now() + 800;
+    if (event.target.matches('[data-engine-limit], [data-tvc-limit]')) state.partControlEditingUntil = performance.now() + 800;
   });
   $('#partControlStack').addEventListener('input', event => {
-    if (!event.target.matches('[data-engine-limit]')) return;
+    if (!event.target.matches('[data-engine-limit], [data-tvc-limit]')) return;
     const output = event.target.closest('.engine-limit')?.querySelector('output');
     if (output) output.textContent = `${Number(event.target.value).toFixed(0)}%`;
-    scheduleEngineLimit(event.target, false);
+    if (event.target.matches('[data-tvc-limit]')) scheduleTvcLimit(event.target, false);
+    else scheduleEngineLimit(event.target, false);
   });
+  $('#partControlStack').addEventListener('keydown', event => {
+    if ((event.key === ' ' || event.key === 'Enter') && event.target.closest('button')) state.partControlEditingUntil = performance.now() + 800;
+  });
+  const finishPartButtonPress = event => {
+    if (state.partButtonPointerId == null || (event.type !== 'blur' && event.pointerId !== state.partButtonPointerId)) return;
+    state.partButtonPointerId = null;
+    state.partControlEditingUntil = performance.now() + 800;
+  };
+  document.addEventListener('pointerup', finishPartButtonPress);
+  document.addEventListener('pointercancel', finishPartButtonPress);
+  window.addEventListener('blur', finishPartButtonPress);
   $('#partControlStack').addEventListener('change', event => {
     if (event.target.matches('[data-engine-limit]')) scheduleEngineLimit(event.target, true);
+    if (event.target.matches('[data-tvc-limit]')) scheduleTvcLimit(event.target, true);
     if (event.target.matches('[data-part-action-option]')) state.partControlEditingUntil = performance.now() + 5000;
   });
   function scheduleEngineLimit(input, immediate) {
@@ -2119,6 +2594,23 @@
     if (immediate || elapsed >= 80) { send(); return; }
     clearTimeout(input._engineLimitTimer);
     input._engineLimitTimer = setTimeout(send, 80 - elapsed);
+  }
+  function scheduleTvcLimit(input, immediate) {
+    input._tvcDraftUntil = performance.now() + 800;
+    const vesselId = state.vesselStructure?.vesselId;
+    const send = () => {
+      clearTimeout(input._tvcTimer);
+      input._tvcTimer = null;
+      if (!input.isConnected || input.disabled || state.vesselStructure?.vesselId !== vesselId
+        || Number(input.dataset.partId) !== Number(state.selectedPartId)) return;
+      input._tvcLastSent = performance.now();
+      if (!sendCommand('vessel.part.gimbal.setLimit', {partId: Number(input.dataset.partId),
+        moduleIndex: Number(input.dataset.tvcLimit), percent: Number(input.value)})) showToast('No live connection; TVC not updated');
+    };
+    const elapsed = performance.now() - Number(input._tvcLastSent || 0);
+    if (immediate || elapsed >= 80) { send(); return; }
+    clearTimeout(input._tvcTimer);
+    input._tvcTimer = setTimeout(send, 80 - elapsed);
   }
   $('#partControlStack').addEventListener('click', event => {
     const commandButton = event.target.closest('[data-part-command]');
@@ -2176,78 +2668,280 @@
   initializeUnavailableState();
   connectRealtime();
 
-  $$('.nav-item').forEach(button => {
-    button.addEventListener('click', () => {
-      const name = button.dataset.view;
-      $$('.nav-item').forEach(item => item.classList.toggle('is-active', item === button));
-      $$('.view').forEach(view => view.classList.toggle('is-active', view.id === `view-${name}`));
-      window.ArmorMap?.active(name === 'map');
-      if (name === 'vessel') connectVesselImage();
-      else disconnectVesselImage();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    });
-  });
+  const menuRoutes = new Map($$('.primary-nav a[data-view]').map(link =>
+    [new URL(link.href).searchParams.get('view'), link]));
+  let kosAvailable = null, kosSubscribed = false, kosFrame = null, kosDisplayedVessel = null;
 
-  $$('.envelope-view input').forEach(input => input.addEventListener('input', () => {
-    state.envelopeDraft = true;
-    if (input.id === 'envelopeMaximumAcceleration') updateEnvelopeAccelerationEquivalent();
+  function setKosAvailability(available) {
+    kosAvailable = available;
+    menuRoutes.get('kos').hidden = available !== true;
+    $('#view-kos').hidden = available !== true;
+    if (new URLSearchParams(location.search).get('view') === 'kos') restoreMenuPage();
+    syncKosSubscription();
+  }
+
+  function syncKosSubscription() {
+    const socket = state.socket;
+    const active = kosAvailable === true && $('#view-kos').classList.contains('is-active') &&
+      !document.hidden && socket?.readyState === WebSocket.OPEN;
+    if (active === kosSubscribed) return;
+    kosSubscribed = active;
+    kosFrame = null;
+    renderKosTerminal();
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'kos.subscribe', active }));
+  }
+
+  function renderKosTerminal() {
+    const frame = kosFrame?.vesselId === state.contextVesselId ? kosFrame : null;
+    const processors = frame?.processors || [];
+    const select = $('#kosProcessor');
+    const labels = processors.map(cpu => cpu.core == null ? cpu.name : `${cpu.name} · CPU ${cpu.core}`);
+    if (kosDisplayedVessel !== frame?.vesselId || select.options.length !== processors.length ||
+        processors.some((cpu, i) => select.options[i].value !== cpu.id || select.options[i].text !== labels[i])) {
+      const previous = kosDisplayedVessel === frame?.vesselId ? select.value : null;
+      kosDisplayedVessel = frame?.vesselId;
+      select.replaceChildren(...processors.map((cpu, i) => new Option(labels[i], cpu.id)));
+      if (processors.some(cpu => cpu.id === previous)) select.value = previous;
+    }
+    $('#kosProcessorField').hidden = processors.length === 0;
+    const cpu = processors.find(item => item.id === select.value);
+    const screen = $('#kosScreen');
+    const output = cpu?.screen;
+    screen.hidden = typeof output !== 'string';
+    if (screen.textContent !== (output ?? '')) screen.textContent = output ?? '';
+    const status = $('#kosTerminalStatus');
+    status.hidden = !screen.hidden;
+    if (!status.hidden) {
+      let label = 'Waiting for terminal output';
+      if (frame && !frame.vesselId) label = 'No active vessel';
+      else if (frame && !cpu) label = 'No kOS processor on this vessel';
+      else if (cpu?.mode === 'OFF') label = 'Processor is switched off';
+      else if (cpu?.mode === 'STARVED') label = 'Processor has insufficient power';
+      status.textContent = window.ArmorI18n?.t(label) ?? label;
+    }
+  }
+
+  $('#kosProcessor').addEventListener('change', renderKosTerminal);
+  document.addEventListener('visibilitychange', syncKosSubscription);
+
+  function updateMenuLinks() {
+    const url = new URL(location.href);
+    url.hash = '';
+    for (const [route, link] of menuRoutes) {
+      url.searchParams.set('view', route);
+      link.href = url.href;
+    }
+  }
+
+  function showMenuPage(link) {
+    if (link.classList.contains('is-active')) return;
+    const name = link.dataset.view;
+    // Release hidden touch axes on every exit from Control, including browser Back.
+    if ($('#view-control').classList.contains('is-active') && state.control.engaged) {
+      state.control.pitch = state.control.yaw = state.control.roll = 0;
+      if (!state.control.throttleActive) disarmContinuousControl(true);
+      else { updateControlDisplay(); sendContinuousControl(); }
+    }
+    for (const item of menuRoutes.values()) {
+      item.classList.toggle('is-active', item === link);
+      if (item === link) item.setAttribute('aria-current', 'page');
+      else item.removeAttribute('aria-current');
+    }
+    $$('.view').forEach(view => view.classList.toggle('is-active', view.id === `view-${name}`));
+    syncKosSubscription();
+    window.ArmorMap?.active(name === 'map');
+    if (name === 'vessel') {
+      if (pendingVesselView) updateVisibleVessel(pendingVesselView);
+      connectVesselImage();
+    }
+    else disconnectVesselImage();
+    window.scrollTo(0, 0);
+  }
+
+  function restoreMenuPage() {
+    const url = new URL(location.href);
+    const requested = url.searchParams.get('view');
+    const route = requested === 'pannel' ? 'panel' : requested;
+    const page = menuRoutes.has(route) && !(route === 'kos' && kosAvailable === false) ? route : 'flight';
+    if (requested !== page) url.searchParams.set('view', page);
+    if (new URLSearchParams(url.hash.slice(1)).has('token')) url.hash = '';
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+    updateMenuLinks();
+    // Keep a terminal deep link until the server reports its installed capabilities.
+    showMenuPage(menuRoutes.get(page === 'kos' && kosAvailable === null ? 'flight' : page));
+  }
+
+  for (const link of menuRoutes.values()) {
+    link.addEventListener('click', event => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      if (link.hidden || (link.classList.contains('is-active') && link.href === location.href)) return;
+      history.pushState(null, '', link.href);
+      showMenuPage(link);
+    });
+  }
+  window.addEventListener('popstate', restoreMenuPage);
+  document.addEventListener('armorcontrol:themechange', updateMenuLinks);
+  restoreMenuPage();
+
+  $$('[data-open-view], #homeTaskOpen').forEach(button => button.addEventListener('click', () => {
+    $(`.nav-item[data-view="${button.dataset.openView}"]`)?.click();
+    if (button.dataset.openView === 'autopilot') $(`[data-auto-panel="${button.dataset.openPanel}"]`)?.click();
   }));
-  $('#applyEnvelope').addEventListener('click', () => {
-    const parameters = {
-      dynamicPressure: $('#envelopeLimitQ').checked,
-      maximumDynamicPressureKpa: Number($('#envelopeMaximumQ').value),
-      acceleration: $('#envelopeLimitAcceleration').checked,
-      maximumAcceleration: Number($('#envelopeMaximumAcceleration').value),
-      maximumThrottle: $('#envelopeLimitMaximumThrottle').checked,
-      maximumThrottlePercent: Number($('#envelopeMaximumThrottle').value),
-      minimumThrottle: $('#envelopeLimitMinimumThrottle').checked,
-      minimumThrottlePercent: Number($('#envelopeMinimumThrottle').value),
-      preventOverheat: $('#envelopePreventOverheat').checked,
-      terminalVelocity: $('#envelopeTerminalVelocity').checked,
-      preventFlameout: $('#envelopePreventFlameout').checked,
-      flameoutSafetyPercent: Number($('#envelopeFlameoutMargin').value),
-      preventUnstableIgnition: $('#envelopePreventUnstableIgnition').checked,
-      autoRcsUllage: $('#envelopeAutoRcsUllage').checked,
-      smoothThrottle: $('#envelopeSmoothThrottle').checked,
-      smoothingTime: Number($('#envelopeSmoothingTime').value),
-      manageIntakes: $('#envelopeManageIntakes').checked,
-      differentialThrottle: $('#envelopeDifferentialThrottle').checked,
-      autoStage: $('#envelopeAutoStage').checked
-    };
-    if (parameters.minimumThrottlePercent > parameters.maximumThrottlePercent) {
-      showToast('Minimum throttle cannot exceed maximum throttle'); return;
+
+  // Each field owns its draft. Other fields keep following KSP; submissions are
+  // patches, so an unrelated switch cannot apply an unfinished numeric edit.
+  const settingFields = {
+    envelope: {
+      envelopeLimitQ: ['dynamicPressure', 'envelopeDynamicPressure'],
+      envelopeMaximumQ: ['maximumDynamicPressureKpa', 'envelopeMaximumDynamicPressure', .001, 1],
+      envelopeLimitAcceleration: ['acceleration', 'envelopeAcceleration'],
+      envelopeMaximumAcceleration: ['maximumAcceleration', 'envelopeMaximumAcceleration', 1, 1],
+      envelopeLimitMaximumThrottle: ['maximumThrottle', 'envelopeMaximumThrottle'],
+      envelopeMaximumThrottle: ['maximumThrottlePercent', 'envelopeMaximumThrottleValue', 100, 0],
+      envelopeLimitMinimumThrottle: ['minimumThrottle', 'envelopeMinimumThrottle'],
+      envelopeMinimumThrottle: ['minimumThrottlePercent', 'envelopeMinimumThrottleValue', 100, 0],
+      envelopePreventOverheat: ['preventOverheat', 'envelopePreventOverheat'],
+      envelopeTerminalVelocity: ['terminalVelocity', 'envelopeTerminalVelocity'],
+      envelopePreventFlameout: ['preventFlameout', 'envelopePreventFlameout'],
+      envelopeFlameoutMargin: ['flameoutSafetyPercent', 'envelopeFlameoutSafetyPercent', 1, 1],
+      envelopePreventUnstableIgnition: ['preventUnstableIgnition', 'envelopePreventUnstableIgnition'],
+      envelopeAutoRcsUllage: ['autoRcsUllage', 'envelopeAutoRcsUllage'],
+      envelopeSmoothThrottle: ['smoothThrottle', 'envelopeSmoothThrottle'],
+      envelopeSmoothingTime: ['smoothingTime', 'envelopeThrottleSmoothingTime', 1, 2],
+      envelopeManageIntakes: ['manageIntakes', 'envelopeManageIntakes'],
+      envelopeDifferentialThrottle: ['differentialThrottle', 'envelopeDifferentialThrottle'],
+      envelopeAutoStage: ['autoStage', 'autoStage']
+    },
+    trajectory: {
+      trajectoryDisplay: ['display', 'display'], trajectoryDisplayInFlight: ['displayInFlight', 'displayInFlight'],
+      trajectoryAlwaysUpdate: ['alwaysUpdate', 'alwaysUpdate'], trajectoryComplete: ['complete', 'complete'],
+      trajectoryBodyFixed: ['bodyFixed', 'bodyFixed'], trajectoryAutoAero: ['autoUpdateAero', 'autoUpdateAero'],
+      trajectoryUseCache: ['useCache', 'useCache'], trajectoryDefaultRetrograde: ['defaultRetrograde', 'defaultRetrograde'],
+      trajectoryIntegrationStep: ['integrationStep', 'integrationStep', 1, 2],
+      trajectoryMaxPatches: ['maxPatches', 'maxPatches', 1, 0],
+      trajectoryMaxFrames: ['maxFramesPerPatch', 'maxFramesPerPatch', 1, 0]
     }
-    if (sendCommand('mechjeb.envelope.set', parameters)) state.envelopeDraft = false;
+  };
+
+  function settingInputValue(input) {
+    return input.type === 'checkbox' ? input.checked : input.value.trim() === '' ? NaN : Number(input.value);
+  }
+
+  $$('[data-retro-setting]').forEach(input => input.addEventListener('change', () => {
+    const field = input.dataset.retroSetting;
+    const useDefault = (field === 'coastPitchMin' || field === 'coastPitchMax') && input.value.trim() === '' &&
+      input.validity.valid;
+    const raw = useDefault ? 'default' : settingInputValue(input);
+    if (!useDefault && input.type !== 'checkbox' && (!Number.isFinite(raw) || !input.validity.valid ||
+      (['maxG', 'boostbackMaxG', 'entryMaxG', 'boostbackStartAoa', 'boostbackFineKm',
+        'finalSeconds', 'entryAltitudeKm', 'entrySpeed'].includes(field) && raw <= 0))) {
+      showToast('Invalid Retro Landing setting.');
+      return;
+    }
+    if (!sendCommand('recovery.retro.configure', {field, value: String(raw)}, true)) showToast('No live connection; command not sent');
+  }));
+  $('#retroTargetSource').addEventListener('change', () => {
+    const latest = state.lastAutomation;
+    renderRetroLanding(latest && latest.vesselId === state.currentSample?.data.vesselId ? latest : {});
+  });
+  $('#retroEngineSelect').addEventListener('change', () => {
+    renderRetroEngineBay(state.lastAutomation?.retroLanding?.engineBay, state.lastAutomation?.vesselId);
   });
 
-  function sendTrajectorySettings() {
-    state.trajectorySettingsDraft = true;
-    const commandId = sendCommand('trajectories.settings.set', {
-      display: $('#trajectoryDisplay').checked, displayInFlight: $('#trajectoryDisplayInFlight').checked,
-      alwaysUpdate: $('#trajectoryAlwaysUpdate').checked, complete: $('#trajectoryComplete').checked,
-      bodyFixed: $('#trajectoryBodyFixed').checked, autoUpdateAero: $('#trajectoryAutoAero').checked,
-      useCache: $('#trajectoryUseCache').checked, defaultRetrograde: $('#trajectoryDefaultRetrograde').checked,
-      integrationStep: Number($('#trajectoryIntegrationStep').value), maxPatches: Number($('#trajectoryMaxPatches').value),
-      maxFramesPerPatch: Number($('#trajectoryMaxFrames').value)
-    });
-    if (!commandId) {
-      state.trajectorySettingsDraft = false;
-      showToast('No live connection; Trajectories settings not sent');
-      return false;
+  function markSettingEdit(group, input) {
+    state.settingEdits[group].set(input.id, { value: settingInputValue(input) });
+    renderSettingStatus(group);
+  }
+
+  function renderSettingStatus(group) {
+    const edits = [...state.settingEdits[group].values()];
+    const pending = edits.some(edit => edit.commandId);
+    const available = state.connection === 'live' && state.currentSample?.data.vesselId &&
+      performance.now() - state.lastAutomationAt <= 3500 && (group === 'envelope'
+        ? state.lastAutomation?.mechJebAvailable && state.lastAutomation?.envelopeAvailable : state.lastAutomation?.trajectory?.available);
+    const status = $(`#${group}EditStatus`);
+    status.textContent = edits.some(edit => edit.failed) ? 'Not confirmed; retry' : pending ? 'Waiting for game confirmation' : edits.length ? 'Unapplied changes' : available ? 'Synced with game' : 'Waiting for data';
+    status.classList.toggle('is-draft', edits.length > 0);
+    $(`#${group === 'envelope' ? 'applyEnvelope' : 'applyTrajectorySettings'}`).disabled = !available || !edits.length || pending;
+    $(`#${group}Discard`).disabled = !edits.length || pending;
+  }
+
+  function syncSettingFields(group, message) {
+    for (const [id, [, field, scale, digits]] of Object.entries(settingFields[group])) {
+      const input = $(`#${id}`), edit = state.settingEdits[group].get(id);
+      const actual = input.type === 'checkbox' ? Boolean(message[field]) : Number(message[field]) * scale;
+      if (edit?.commandId) {
+        if (edit.acknowledged && (typeof actual === 'boolean' ? actual === edit.value : Math.abs(actual - edit.value) < 1e-5)) {
+          state.settingEdits[group].delete(id);
+        } else if (performance.now() - edit.sentAt > 5000) {
+          edit.commandId = null; edit.failed = true;
+        }
+      }
+      input.classList.toggle('is-draft', state.settingEdits[group].has(id));
+      if (state.settingEdits[group].has(id) || document.activeElement === input) continue;
+      if (input.type === 'checkbox') input.checked = actual;
+      else input.value = Number.isFinite(actual) ? actual.toFixed(digits) : '';
     }
-    state.trajectorySettingsPendingCommandId = commandId;
+    renderSettingStatus(group);
+  }
+
+  function acknowledgeSettingFields(message) {
+    for (const [group, edits] of Object.entries(state.settingEdits)) {
+      for (const edit of edits.values()) if (edit.commandId === message.commandId) {
+        edit.acknowledged = message.success;
+        if (!message.success) { edit.commandId = null; edit.failed = true; }
+      }
+      renderSettingStatus(group);
+    }
+  }
+
+  function submitSettingFields(group, ids = [...state.settingEdits[group].keys()]) {
+    const parameters = {}, submitted = [];
+    for (const id of ids) {
+      const edit = state.settingEdits[group].get(id);
+      if (!edit || edit.commandId) continue;
+      if (typeof edit.value !== 'boolean' && !Number.isFinite(edit.value)) { showToast('Enter a valid number'); return false; }
+      parameters[settingFields[group][id][0]] = edit.value;
+      submitted.push(edit);
+    }
+    if (!submitted.length) return false;
+    const commandId = sendCommand(group === 'envelope' ? 'mechjeb.envelope.set' : 'trajectories.settings.set', parameters);
+    if (!commandId) { showToast('No live connection; command not sent'); return false; }
+    for (const edit of submitted) Object.assign(edit, {commandId, sentAt: performance.now(), failed: false, acknowledged: false});
+    renderSettingStatus(group);
     return true;
   }
+
+  for (const [group, fields] of Object.entries(settingFields)) {
+    for (const id of Object.keys(fields)) $(`#${id}`).addEventListener('input', event => {
+      markSettingEdit(group, event.target);
+      if (id === 'envelopeMaximumAcceleration') updateEnvelopeAccelerationEquivalent();
+    });
+    $(`#${group}Discard`).addEventListener('click', () => {
+      state.settingEdits[group].clear();
+      syncSettingFields(group, group === 'envelope' ? state.lastAutomation || {} : state.lastAutomation?.trajectory || {});
+    });
+  }
+
+  $('#applyEnvelope').addEventListener('click', () => {
+    if (Number($('#envelopeMinimumThrottle').value) > Number($('#envelopeMaximumThrottle').value)) {
+      showToast('Minimum throttle cannot exceed maximum throttle'); return;
+    }
+    submitSettingFields('envelope');
+  });
+
   $$('.trajectory-display-controls input[type="checkbox"],.trajectory-quality input[type="checkbox"]').forEach(input => input.addEventListener('change', () => {
-    if (input.id === 'trajectoryDisplayInFlight' && input.checked) $('#trajectoryDisplay').checked = true;
-    if (input.id === 'trajectoryDisplay' && !input.checked) $('#trajectoryDisplayInFlight').checked = false;
-    sendTrajectorySettings();
+    const ids = [input.id];
+    if (input.id === 'trajectoryDisplayInFlight' && input.checked) { $('#trajectoryDisplay').checked = true; ids.push('trajectoryDisplay'); }
+    if (input.id === 'trajectoryDisplay' && !input.checked) { $('#trajectoryDisplayInFlight').checked = false; ids.push('trajectoryDisplayInFlight'); }
+    ids.forEach(id => markSettingEdit('trajectory', $(`#${id}`)));
+    submitSettingFields('trajectory', ids);
   }));
-  $$('.trajectory-quality input:not([type="checkbox"])').forEach(input => input.addEventListener('input', () => { state.trajectorySettingsDraft = true; }));
   $$('.trajectory-profile input,.trajectory-profile select').forEach(input => input.addEventListener('input', () => { state.trajectoryProfileDraft = true; syncTrajectoryProfileInputs(); }));
   $$('.trajectory-target input').forEach(input => input.addEventListener('input', () => { state.trajectoryTargetDraft = true; }));
   $('#applyTrajectorySettings').addEventListener('click', () => {
-    sendTrajectorySettings();
+    submitSettingFields('trajectory');
   });
   $('#updateTrajectoryNow').addEventListener('click', () => sendCommand('trajectories.update'));
   $('#applyTrajectoryProfile').addEventListener('click', () => {
@@ -2274,15 +2968,6 @@
     if (sendCommand('trajectories.target.clear')) state.trajectoryTargetDraft = false;
   });
   syncTrajectoryProfileInputs();
-  $('#pinFlightView').addEventListener('click', event => {
-    const pinned = localStorage.getItem('armorControlDefaultView') === 'flight';
-    if (pinned) localStorage.removeItem('armorControlDefaultView');
-    else localStorage.setItem('armorControlDefaultView', 'flight');
-    event.currentTarget.classList.toggle('is-active', !pinned);
-    showToast(pinned ? 'Default Flight page cleared' : 'Flight is now the default page');
-  });
-  if (localStorage.getItem('armorControlDefaultView') === 'flight') $('#pinFlightView').classList.add('is-active');
-
   $$('.segment-tabs button').forEach(button => {
     button.addEventListener('click', () => {
       $$('.segment-tabs button').forEach(item => item.classList.toggle('is-active', item === button));
@@ -2335,10 +3020,8 @@
     const syncLeadTime = () => { if (leadTimeField) leadTimeField.hidden = timeReference?.value !== 'X_FROM_NOW'; };
     timeReference?.addEventListener('change', syncLeadTime);
     syncLeadTime();
-    $('#nodeDv').textContent = 'Waiting for solution';
-    $('#plannedOrbit').textContent = 'MechJeb result after submission';
-    $('#plannedBurn').textContent = '—';
-    $('#plannedTime').textContent = '—';
+    // This form is an unsent request. The chart and node readouts continue to
+    // describe actual KSP nodes until the server publishes a different result.
     if (announce) showToast(`Maneuver:${button.dataset.maneuver}`);
   }
 
@@ -2779,7 +3462,7 @@
     if (!svg) return;
     const layer = svg.querySelector('.live-orbit-geometry');
     if (!geometry || !(geometry.radius > 0)) {
-      layer.innerHTML = '<text x=\"30\" y=\"195\" fill=\"#8ea8ad\">Waiting for actual orbit data</text>';
+      layer.innerHTML = '<text x=\"30\" y=\"195\" fill=\"var(--muted)\">Waiting for actual orbit data</text>';
       return;
     }
     const valid = p => Array.isArray(p) && p.length >= 3 && p.every(Number.isFinite);
@@ -2803,22 +3486,20 @@
     const scale = Math.min(680/Math.max(1,maxX-minX),290/Math.max(1,maxY-minY));
     const screen = p => [380+(p[0]-(minX+maxX)/2)*scale,195-(p[1]-(minY+maxY)/2)*scale];
     const center = screen([0,0]);
-    let markup = `<circle cx="${center[0]}" cy="${center[1]}" r="${geometry.radius*scale}" fill="#173741" stroke="#386571"/>`;
+    let markup = `<circle cx="${center[0]}" cy="${center[1]}" r="${geometry.radius*scale}" fill="var(--plot-body)" stroke="var(--plot-line)"/>`;
     projected.forEach((points,index)=> {
       if (points.length < 2) return;
       const d=points.map((p,i)=>`${i?'L':'M'}${screen(p).map(v=>v.toFixed(2)).join(' ')}`).join(' ');
-      markup += `<path d="${d}" fill="none" stroke="${wholeBody && index===0?'#67d8d4':'#ffcf73'}" stroke-width="2.5" ${wholeBody && index>0?'stroke-dasharray="7 4"':''}/>`;
+      markup += `<path d="${d}" fill="none" stroke="${wholeBody && index===0?'var(--track)':'var(--amber)'}" stroke-width="2.5" ${wholeBody && index>0?'stroke-dasharray="7 4"':''}/>`;
     });
     const craftXY=screen(craft);
-    markup += `<circle cx="${craftXY[0]}" cy="${craftXY[1]}" r="4" fill="#fff"/>`;
+    markup += `<circle cx="${craftXY[0]}" cy="${craftXY[1]}" r="4" fill="var(--paper)"/>`;
     if(wholeBody && valid(geometry.node)) {
       const node=screen(project(geometry.node));
-      markup += `<circle cx="${node[0]}" cy="${node[1]}" r="7" fill="none" stroke="#ffcf73" stroke-width="2"/>`;
+      markup += `<circle cx="${node[0]}" cy="${node[1]}" r="7" fill="none" stroke="var(--amber)" stroke-width="2"/>`;
     }
-    markup += `<text x="20" y="325" fill="#c9d8da">${wholeBody ? 'Cyan: current · Dashed gold: after first node · White: vessel' : 'Gold: Trajectories prediction · White: vessel'}</text>`;
-    markup += '<text x=\"20\" y=\"342\" fill=\"#8ea8ad\">Current body only · oblique orbital projection · uniform auto scale</text>';
-    if (!hasPaths) markup += '<text x=\"20\" y=\"359\" fill=\"#c9d8da\">No trajectory samples to draw</text>';
-    else if (wholeBody && !geometry.plannedAvailable) markup += '<text x=\"20\" y=\"350\" fill=\"#c9d8da\">No post-node orbit around the same body</text>';
+    if (!hasPaths) markup += '<text x=\"20\" y=\"359\" fill=\"var(--muted)\">No trajectory samples to draw</text>';
+    else if (wholeBody && !geometry.plannedAvailable) markup += '<text x=\"20\" y=\"350\" fill=\"var(--muted)\">No post-node orbit around the same body</text>';
     layer.innerHTML=markup;
   }
 
@@ -2904,7 +3585,7 @@
     if (!svg) return;
     const valid = p => Array.isArray(p) && p.length === 3 && p.every(Number.isFinite);
     if (!geometry || !(geometry.radius > 0) || !valid(geometry.craft)) {
-      svg.innerHTML = '<text x=\"24\" y=\"190\" fill=\"#8ea8ad\">Waiting for spatial coordinates</text>';
+      svg.innerHTML = '<text x=\"24\" y=\"190\" fill=\"var(--muted)\">Waiting for spatial coordinates</text>';
       state.ascentSpatialRenderKey = null;
       return;
     }
@@ -2943,18 +3624,18 @@
     const screen = p => [380+(p[0]-cx)*scale,190-(p[1]-cy)*scale];
     const center=screen([0,0]), craft=screen(current);
     const path = points => points.map((p,i)=>`${i?'L':'M'}${screen(project(p)).map(v=>v.toFixed(2)).join(' ')}`).join(' ');
-    let markup=`<circle cx="${center[0]}" cy="${center[1]}" r="${geometry.radius*scale}" fill="#173741" stroke="#789496" stroke-width="1.5"/>`;
+    let markup=`<circle cx="${center[0]}" cy="${center[1]}" r="${geometry.radius*scale}" fill="var(--plot-body)" stroke="var(--plot-line)" stroke-width="1.5"/>`;
     const target=state.ascentVisual || {};
     for (const [label,altitude] of [['PE',target.periapsisKm],['AP',target.apoapsisKm]]) {
       if (!Number.isFinite(altitude) || altitude<0) continue;
-      markup+=`<circle cx="${center[0]}" cy="${center[1]}" r="${(geometry.radius+altitude*1000)*scale}" fill="none" stroke="#ffcf73" stroke-width="1" stroke-dasharray="5 6" opacity=".55" data-target="${label}"/>`;
+      markup+=`<circle cx="${center[0]}" cy="${center[1]}" r="${(geometry.radius+altitude*1000)*scale}" fill="none" stroke="var(--amber)" stroke-width="1" stroke-dasharray="5 6" opacity=".55" data-target="${label}"/>`;
     }
-    if(predicted.length>1) markup+=`<path data-series="coast" d="${path(predicted)}" fill="none" stroke="#99bafa" stroke-width="2" stroke-dasharray="8 5"/>`;
-    if(flown.length>1) markup+=`<path data-series="flown" d="${path(flown)}" fill="none" stroke="#67d8d4" stroke-width="2.5"/>`;
-    markup+=`<circle cx="${craft[0]}" cy="${craft[1]}" r="5" fill="#fff" stroke="#081b21" stroke-width="2"/>`;
-    markup+=`<text x="24" y="24" fill="#d6e6e8">Altitude ${((Math.hypot(...geometry.craft)-geometry.radius)/1000).toFixed(1)} km · White marker shows position, not attitude</text>`;
-    markup+=`<path d="M24 337h100m-100-4v8m100-8v8" stroke="#bcd0d4"/><text x="24" y="359" fill="#bcd0d4">${(100/scale/1000).toFixed(1)} km · Equal horizontal and vertical scale</text>`;
-    if(flown.length<2) markup+='<text x=\"400\" y=\"359\" fill=\"#8ea8ad\">Recording observed flight path…</text>';
+    if(predicted.length>1) markup+=`<path data-series="coast" d="${path(predicted)}" fill="none" stroke="var(--blue)" stroke-width="2" stroke-dasharray="8 5"/>`;
+    if(flown.length>1) markup+=`<path data-series="flown" d="${path(flown)}" fill="none" stroke="var(--track)" stroke-width="2.5"/>`;
+    markup+=`<circle cx="${craft[0]}" cy="${craft[1]}" r="5" fill="var(--paper)" stroke="var(--plot-bg)" stroke-width="2"/>`;
+    markup+=`<text x="24" y="24" fill="var(--paper)"><tspan>Altitude</tspan> ${((Math.hypot(...geometry.craft)-geometry.radius)/1000).toFixed(1)} km</text>`;
+    markup+=`<path d="M24 337h100m-100-4v8m100-8v8" stroke="var(--muted)"/><text x="24" y="359" fill="var(--muted)">${(100/scale/1000).toFixed(1)} km · Equal horizontal and vertical scale</text>`;
+    if(flown.length<2) markup+='<text x=\"400\" y=\"359\" fill=\"var(--muted)\">Recording observed flight path…</text>';
     svg.innerHTML=markup;
   }
 
@@ -3287,7 +3968,7 @@
   });
 
   $$('[data-command]').forEach(button => button.addEventListener('click', () => {
-    if (button.classList.contains('danger-button')) {
+    if (button.dataset.command === 'mechjeb.node.removeAll') {
       if (button.dataset.confirmArmed !== 'true') {
         button.dataset.confirmArmed = 'true';
         button.dataset.originalText = sourceText(button);
@@ -3355,7 +4036,7 @@
 
   $('#pauseButton').addEventListener('click', event => {
     state.paused = !state.paused;
-    event.currentTarget.textContent = state.paused ? '▶ Resume' : 'Ⅱ Pause';
+    event.currentTarget.textContent = state.paused ? 'Resume display' : 'Pause display';
     $('#recState').textContent = state.paused ? 'Display paused' : 'Recording';
     $('.rec-dot').style.animationPlayState = state.paused ? 'paused' : 'running';
     if (!state.paused) fetchRecorderHistory();
@@ -3475,52 +4156,70 @@
     const locked = Boolean(automation?.ascentEnabled || automation?.nodeExecutorEnabled || automation?.landingEnabled || automation?.suborbitalActive);
     const justLocked = locked && !state.control.throttleLocked;
     state.control.throttleLocked = locked;
-    if (automation?.suborbitalActive && state.control.engaged) disarmContinuousControl(false);
-    if (locked) state.control.throttle = 0;
+    if (automation?.suborbitalActive && state.control.engaged) disarmContinuousControl();
+    if (locked) { state.control.throttle = 0; state.control.throttleActive = false; }
     updateControlDisplay();
     if (justLocked && state.control.engaged) sendContinuousControl();
   }
 
   function updateControlDisplay() {
+    const ready = state.connection === 'live' && Boolean(state.currentSample?.data.vesselId) && supportsContinuousControl();
     controlStick.style.setProperty('--stick-x', `${state.control.yaw * 35}px`);
     controlStick.style.setProperty('--stick-y', `${-state.control.pitch * 35}px`);
     const rollTravel = Math.max(0, (controlRollTrack.clientWidth - 14) / 2);
     controlRollKnob.style.setProperty('--roll-x', `${state.control.roll * rollTravel}px`);
     controlRollValue.textContent = `${state.control.roll >= 0 ? '+' : '−'}${Math.round(Math.abs(state.control.roll) * 100)}%`;
-    controlThrottleFill.style.height = `${state.control.throttle * 100}%`;
-    const retroActive = state.lastAutomation?.suborbitalActive;
-    const lockLabel = retroActive ? 'ArmorControl lock' : 'MJ LOCK';
-    controlJoystick.setAttribute('aria-disabled', String(Boolean(retroActive)));
-    controlRoll.setAttribute('aria-disabled', String(Boolean(retroActive)));
-    controlThrottleValue.textContent = state.control.throttleLocked ? lockLabel : `${Math.round(state.control.throttle * 100)}%`;
+    const actual = state.currentSample?.data.vesselId ? Number(state.currentSample.data.throttle) : NaN;
+    const displayed = state.control.throttleActive ? state.control.throttle : actual;
+    controlThrottleFill.style.height = `${Number.isFinite(displayed) ? displayed * 100 : 0}%`;
+    const lockLabel = state.lastAutomation?.suborbitalActive ? 'ArmorControl lock' : 'MJ LOCK';
+    controlThrottleValue.textContent = !ready ? '—' : state.control.throttleLocked ? lockLabel : Number.isFinite(displayed) ? `${Math.round(displayed * 100)}%` : '—';
+    $('#controlThrottleActual').textContent = Number.isFinite(actual) ? `${Math.round(actual * 100)}%` : '—';
+    $('#controlThrottleSource').textContent = state.control.throttleActive ? 'Web command' : 'Game throttle';
     controlThrottle.classList.toggle('is-locked', state.control.throttleLocked);
-    controlThrottle.setAttribute('aria-disabled', state.control.throttleLocked ? 'true' : 'false');
-    controlThrottle.title = state.control.throttleLocked ? 'MechJeb Web throttle locked during ascent, node execution or landing' : '';
+    controlThrottle.setAttribute('aria-disabled', !ready || state.control.throttleLocked ? 'true' : 'false');
+    const retroActive = state.lastAutomation?.suborbitalActive;
+    controlJoystick.setAttribute('aria-disabled', ready && !retroActive ? 'false' : 'true');
+    controlRoll.setAttribute('aria-disabled', ready && !retroActive ? 'false' : 'true');
+    controlThrottle.title = retroActive ? 'Retro Landing has flight control.' : state.control.throttleLocked
+      ? 'MechJeb Web throttle locked during ascent, node execution or landing' : '';
     releaseControl.textContent = state.control.engaged ? 'Controlling · release' : 'Released';
     releaseControl.classList.toggle('is-armed', state.control.engaged);
+    $('#globalReleaseControl').hidden = !state.control.engaged;
   }
 
   function sendContinuousControl() {
     if (!state.control.engaged) return false;
-    return sendCommand('vessel.control.set', {
+    const commandId = sendCommand('vessel.control.set', {
       pitch: state.control.pitch, yaw: state.control.yaw, roll: state.control.roll,
-      throttle: state.control.throttleLocked ? 0 : state.control.throttle, holdMilliseconds: 350
+      throttleEnabled: state.control.throttleActive && !state.control.throttleLocked,
+      ...(state.control.throttleActive && !state.control.throttleLocked ? { throttle: state.control.throttle } : {}), holdMilliseconds: 350
     }, true);
+    if (commandId) state.continuousCommands.set(commandId, state.controlGeneration);
+    return commandId;
+  }
+
+  function supportsContinuousControl() {
+    return state.serverCapabilities.has('control.independentThrottle') && state.serverCapabilities.has('control.persistentThrottle');
   }
 
   function armContinuousControl() {
     if (state.lastAutomation?.suborbitalActive) { showToast('Retro Landing has flight control.'); return false; }
     if (state.connection !== 'live') { showToast('No live connection; continuous control not enabled'); return false; }
+    if (!state.currentSample?.data.vesselId || !supportsContinuousControl()) {
+      showToast('Continuous control requires an active vessel and the updated ArmorControl DLL.'); return false;
+    }
+    if (!state.control.engaged) state.controlGeneration++;
     state.control.engaged = true;
     if (!state.controlTimer) state.controlTimer = setInterval(sendContinuousControl, 100);
     updateControlDisplay();
-    sendContinuousControl();
     return true;
   }
 
   function disarmContinuousControl(sendRelease = true) {
     if (sendRelease && state.control.engaged) sendCommand('vessel.control.release', {}, true);
     state.control.engaged = false;
+    state.control.throttleActive = false;
     state.control.pitch = state.control.yaw = state.control.roll = state.control.throttle = 0;
     clearInterval(state.controlTimer);
     state.controlTimer = null;
@@ -3549,7 +4248,7 @@
     state.control.pitch = state.control.yaw = 0;
     updateControlDisplay();
     sendContinuousControl();
-    if (state.control.throttle === 0) disarmContinuousControl(true);
+    if (!state.control.throttleActive && state.control.roll === 0) disarmContinuousControl(true);
   };
   controlJoystick.addEventListener('pointerup', releaseJoystick);
   controlJoystick.addEventListener('pointercancel', releaseJoystick);
@@ -3575,7 +4274,7 @@
     state.control.roll = 0;
     updateControlDisplay();
     sendContinuousControl();
-    if (state.control.pitch === 0 && state.control.yaw === 0 && state.control.throttle === 0) disarmContinuousControl(true);
+    if (state.control.pitch === 0 && state.control.yaw === 0 && !state.control.throttleActive) disarmContinuousControl(true);
   };
   controlRoll.addEventListener('pointerup', releaseRoll);
   controlRoll.addEventListener('pointercancel', releaseRoll);
@@ -3583,6 +4282,7 @@
   function setThrottle(event) {
     if (state.control.throttleLocked) return;
     const box = controlThrottleTrack.getBoundingClientRect();
+    state.control.throttleActive = true;
     state.control.throttle = Math.max(0, Math.min(1, 1 - (event.clientY - box.top) / box.height));
     updateControlDisplay();
     sendContinuousControl();
@@ -3599,9 +4299,25 @@
     setThrottle(event);
   });
   controlThrottle.addEventListener('pointermove', event => {
-    if (controlThrottle.hasPointerCapture(event.pointerId)) setThrottle(event);
+    if (state.control.engaged && controlThrottle.hasPointerCapture(event.pointerId)) setThrottle(event);
   });
+  const releaseThrottle = () => {
+    if (!state.control.throttleActive) return;
+    // The server retains the last setting in KSP. Stop renewing it when the
+    // gesture ends, so native input and other devices can change it normally.
+    state.control.throttleActive = false;
+    if (state.control.pitch === 0 && state.control.yaw === 0 && state.control.roll === 0)
+      disarmContinuousControl(true);
+    else {
+      updateControlDisplay();
+      sendContinuousControl();
+    }
+  };
+  controlThrottle.addEventListener('pointerup', releaseThrottle);
+  controlThrottle.addEventListener('pointercancel', releaseThrottle);
+  controlThrottle.addEventListener('lostpointercapture', releaseThrottle);
   releaseControl.addEventListener('click', () => disarmContinuousControl(true));
+  $('#globalReleaseControl').addEventListener('click', () => disarmContinuousControl(true));
   window.addEventListener('pagehide', () => disarmContinuousControl(true));
   document.addEventListener('visibilitychange', () => { if (document.hidden) disarmContinuousControl(true); });
   updateControlDisplay();
@@ -3700,6 +4416,8 @@
   function renderLiveTelemetry(now) {
     const current = state.currentSample;
     if (!current) return;
+    updateTelemetryHealth(now);
+    if (!current.data.vesselId) return;
     const previous = state.previousSample || current;
     const interval = Math.max(16, current.receivedAt - previous.receivedAt || 33);
     const amount = Math.max(0, Math.min(1, (now - current.receivedAt) / interval));
@@ -3715,6 +4433,7 @@
     drawNavball($('#flightNavball'), pitch, roll, heading, false);
     drawNavball($('#smartNavball'), pitch, roll, heading, true);
     $('#surfaceSpeed').textContent = Math.round(speed).toLocaleString(uiLocale());
+    $('#altitudeAslValue').textContent = (value('altitude') / 1000).toFixed(2);
     $('#radarAlt').textContent = radarKilometers.toFixed(radarKilometers < 10 ? 2 : 1);
     $('#verticalSpeed').textContent = signed(value('verticalSpeed'));
     $('#headingValue').textContent = `${heading.toFixed(1)}°`;
@@ -3725,6 +4444,14 @@
     const currentAcceleration = value('geeForce') * 9.80665;
     const currentThrottle = value('throttle') * 100;
     const qLimit = Number(envelope.envelopeMaximumDynamicPressure || 0) / 1000;
+    const pressureBar = $('.pressure-readout .limit-bar');
+    const pressureRatio = envelope.envelopeDynamicPressure && qLimit > 0 ? currentQ / qLimit : 0;
+    $('.pressure-readout').classList.toggle('is-warning', pressureRatio >= .8 && pressureRatio < 1);
+    $('.pressure-readout').classList.toggle('is-danger', pressureRatio >= 1);
+    if (pressureBar) {
+      pressureBar.hidden = !envelope.envelopeDynamicPressure || !(qLimit > 0);
+      pressureBar.querySelector('i').style.width = `${Math.max(0, Math.min(100, currentQ / (qLimit || 1) * 100))}%`;
+    }
     const accelerationLimit = Number(envelope.envelopeMaximumAcceleration || 0);
     $('#envelopeCurrentQ').textContent = `${currentQ.toFixed(1)} kPa`;
     $('#envelopeCurrentAcceleration').textContent = `${currentAcceleration.toFixed(1)} m/s²`;
@@ -3747,6 +4474,7 @@
     $$('.heading-band span').forEach((tick, index) => { tick.textContent = Math.round(wrapHeading(headingTicks[index])).toString().padStart(3, '0'); });
 
     if (now - state.lastTelemetryAt > 1000 && state.connection === 'live') {
+      disarmContinuousControl(true);
       setConnectionState('stale', 'Telemetry delayed', `Fast telemetry ${(now - state.lastTelemetryAt).toFixed(0)} ms ago`);
     }
   }
@@ -3789,7 +4517,7 @@
     set('#partActionMeta', 'Selected part actions appear after connecting to KSP');
     const inspector = $('.part-inspector');
     if (inspector) {
-      set('.part-inspector header small', 'Loads automatically after connecting to KSP');
+      set('.part-inspector > header small', 'Loads automatically after connecting to KSP');
       $$('.part-inspector .part-health b, .part-inspector .part-health small, .part-inspector .part-facts dd').forEach(element => { element.textContent = '—'; });
       const resources = inspector.querySelector('.resource-stack');
       if (resources) resources.innerHTML = '<h3>Resources</h3><p class=\"setup-note\">Waiting for selected part resources</p>';

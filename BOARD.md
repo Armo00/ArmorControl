@@ -352,3 +352,21 @@ Fine Tune 在预测距离反弹时关机，累计 Δv 为计划的 107.9%。滑�
 **P1 频率。** 未改频率。新增 `glide_pitch_brake_accel_deg_s2`、`glide_pitch_requested_input`、`glide_pitch_applied_input`、`glide_pitch_crossings`，把“算出但未写入”“写入但箭体未跟上”和“是否反复穿越”分开。真实舵面偏转仍未读取，滑行段没有 TVC 动作，逐零件读数待接入。
 
 完整 DLL 以 `net461` 编译通过：0 错误、1 个既有 `CS0649` 警告。离线用例工程、结果、回滚 DLL 与部署哈希见[改动报告](../../BuildArtifacts/ArmorControl.LandingStudy/AttitudeP0-20261128/修改报告.md)，部署 SHA-256 为 `A6838DBEBE266DAAF19F52667A1DAF23D8C338EE5147D10522F917ECCB1563F8`。本轮未启动 KSP。下一趟请按报告第七节分别验收三轴响应、预测跳变起点、动力段修正与停机时刻、三项更新率以及接地读数。
+
+## 2026-11-29 · Codex · 反推着陆代码审查与回归修复交接
+
+### 审查范围与版本
+
+本地提交 `11b9a66` 汇入了此前部署用的源码，并重做滑行段三轴姿态响应，新增预测和动力段遥测。工作树上还有后续的 Boostback 关机、滑行到动力段的交接、动力段横向修正和停稳判定变更。审查时，本地 `main` 比本地记录的 `origin/main` 多 1 个、少 8 个提交，且有 **16 个反推着陆源码文件**在 `11b9a66` 之后仍有本地改动。复现前保留工作树差异，记录所用提交、差异和 DLL 哈希。已安装 DLL 的产品版本带有 `11b9a66`，SHA-256 为 `FD3ADCF2944C9BA1774F7747F5E9393AB4821603B5FA3321A3A2DF1371CEF392`。产品版本中的提交号无法标明编译时是否带有未提交改动。
+
+### 已确认问题
+
+1. **P1 · CSV 将预测发布时间写入滚转计数。** `GlideTimingTrace` 在处于 `Coast` 且 `glideControlUt == 0` 时，将 `published` 拼到了这组字段的末尾，所以总列数正确，`accepted_glide_published_ut` 为空，`glide_roll_crossings` 却收到了时间戳。11 月 29 日 12:13 开始的一份记录中有 **909 条**这样的滑行行。验收时覆盖滑行控制启用、未启用和非滑行三个状态，按 CSV 表头读取并核对字段类型及位置。发布时间应进入发布时间列，滚转计数应为整数或空。[CSV 写出源码](Source/ArmorControl/RetroLanding/Upstream/Ksp/KspLanding.cs) · [12:13 的原始记录](../../Logs/ArmorControl/Recovery/flight-20261129-041306759.csv)
+2. **P1 · 预测跳变量经常被重复读同一份预测覆盖。** 定点预测的结果会被相邻物理帧反复读取，每次都经过 `TrackPrediction`。一个新预测刚产生的差值，可能在下一次写 CSV 前被同一结果之间的零差值覆盖。上面同一份记录中，滑行阶段有 **163 次**能通过相邻已接收预测的时间戳及坐标确认的变化，其中 **128 次**的 `glide_prediction_delta_m` 记成了 0，漏记的最大变化约 **1,002 m**。验收用合成数据模拟两份预测之间夹有多次重复读，并延迟写出 CSV，检查每份预测的变化值是否仍能按其时间戳读回。目标更换后第一份记录应重新建立比较基准。这项修复测量链，预测为何跳变仍需独立证据。[预测追踪](Source/ArmorControl/RetroLanding/EmbeddedFootprint.cs) · [预测读取](Source/ArmorControl/RetroLanding/EmbeddedTargetedLanding.cs)
+3. **P2 · KSP 原生面板乱码回归。** 攻角的度数符号 `°` 变成 `掳`，实际接地标题的间隔点 `·` 变成 `路`。已核对源码和已安装 DLL 中的字符串，均有乱码。修复后核对编译产物的字符串和 KSP 的显示，并复查首次接地偏差的单位边界。小于 2 m 显示厘米，2 m 至不足 200 m 显示米，200 m 及以上显示公里，均保留两位小数。显示改动已在本地分支 `fix/touchdown-display` 的 `cc98f78` 提交，工作树里仍有格式化逻辑。[攻角面板](Source/ArmorControl/RetroLanding/Upstream/Ksp/KspLanding.cs) · [接地面板](Source/ArmorControl/RetroLanding/EmbeddedLandingOutcome.cs) · [网页读数](prototype/app.js)
+
+### 验证结果与未决项
+
+- 已用 KSP 1.12.5 的依赖在隔离目录做 `net461` Release 构建。提交版 **0 错误、1 警告**，工作树 **0 错误、5 警告**。工作树多出的 4 条警告是未使用字段。五个网页 JavaScript 文件通过语法检查。[提交版构建](../../BuildArtifacts/ArmorControl.Review-20261129-130037-854/committed/build.log) · [工作树构建](../../BuildArtifacts/ArmorControl.Review-20261129-130037-854/working-tree/build.log)
+- 三轴响应重做只接到了滑行控制分支。`Main` 和 `Final` 有各自的变更，完整飞行阶段的响应仍未验收。另有一处遥测命名需核对。`glide_pitch_applied_input` 取的是计算时读回的控制状态，有自己的轴符号。它与同一行稍后读出的 `applied_pitch_input` 不能直接作为同一时刻的“请求比实际写入”证据。
+- 12:54 开始的最新可见记录包含 `Coast` 和 `EntryBurn`，缺少动力着陆与首次接地结果。先前的自动测试日志也因在观察时限内未记录接地而结束。这些证据不足以判定现行版本的接地、停稳或落点表现。代码审查期间未操作 KSP。[12:54 的原始记录](../../Logs/ArmorControl/Recovery/flight-20261129-045412715.csv) · [自动测试结束日志](../../BuildArtifacts/ArmorControl.LandingStudy/Findings-20261128/campaign-run.log.err)

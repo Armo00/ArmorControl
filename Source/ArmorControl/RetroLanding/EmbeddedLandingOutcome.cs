@@ -58,7 +58,7 @@ namespace KspRetroLanding
 
         private static string FormatTouchdownDistance(double meters)
         {
-            if (!FootprintAtmosphere.Finite(meters)) return "—";
+            if (!FootprintAtmosphere.Finite(meters)) return "\u2014";
             if (meters < 2) return (meters * 100).ToString("F2", Invariant) + " cm";
             if (meters < 200) return meters.ToString("F2", Invariant) + " m";
             return (meters / 1000).ToString("F2", Invariant) + " km";
@@ -167,7 +167,8 @@ namespace KspRetroLanding
                         "ignition_ut,ignition_lat_deg,ignition_lon_deg,target_lat_deg,target_lon_deg,approach_east,approach_north,aero_source," +
                         "unpowered_status,unpowered_lat_deg,unpowered_lon_deg,unpowered_along_m,powered_status,powered_lat_deg,powered_lon_deg,powered_along_m," +
                         "contact_ut,contact_lat_deg,contact_lon_deg,actual_miss_m,actual_east_m,actual_north_m,actual_along_m," +
-                        "attitude_pitch_command,attitude_roll_command,attitude_yaw_command,applied_roll_input");
+                        "attitude_pitch_command,attitude_roll_command,attitude_yaw_command,applied_roll_input," +
+                        "settle_limit_speed_mps,settle_limit_angular_dps,settle_limit_tilt_deg,settle_angular_dps,settle_speed_mps");
                 }
                 var grounded = supportWheels.FindAll(wheel => wheel != null && wheel.isGrounded);
                 var result = LastLandingFor(vessel);
@@ -190,7 +191,10 @@ namespace KspRetroLanding
                     Number(powered.HasPoint ? AlongOffset(approach, powered.Latitude, powered.Longitude) : double.NaN),
                     Number(result?.Ut), Number(result?.Latitude), Number(result?.Longitude), Number(result?.MissDistance),
                     Number(result?.MissEast), Number(result?.MissNorth), Number(result == null ? double.NaN : AlongOffset(approach, result.Latitude, result.Longitude)),
-                    Number(rotationInput.x), Number(rotationInput.y), Number(rotationInput.z), Number(vessel.ctrlState?.roll)));
+                    Number(rotationInput.x), Number(rotationInput.y), Number(rotationInput.z), Number(vessel.ctrlState?.roll),
+                    "0.5", (0.1 / AttitudeGuidance.Degree).ToString("F2", Invariant), "30.00",
+                    Number(rb == null ? double.NaN : rb.angularVelocity.magnitude / AttitudeGuidance.Degree),
+                    Number(vessel.srf_velocity.magnitude)));
                 landingOutcomeLog.Flush();
             }
             catch (Exception error)

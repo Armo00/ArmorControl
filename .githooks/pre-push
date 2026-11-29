@@ -1,0 +1,38 @@
+#!/bin/sh
+set -eu
+cr=$(printf '\r')
+
+while read -r local_ref local_oid remote_ref remote_oid
+do
+    remote_oid=${remote_oid%"$cr"}
+    case "$remote_ref" in refs/heads/*) ;; *) continue ;; esac
+    case "$local_oid" in *[!0]*) ;; *) continue ;; esac
+    case "$remote_oid" in
+        *[!0]*) base=$remote_oid ;;
+        *) base=$(git hash-object -t tree --stdin </dev/null) ;;
+    esac
+    if ! git cat-file -e "$base^{tree}" 2>/dev/null; then
+        echo "Cannot compare $remote_ref. Fetch the remote branch before pushing." >&2
+        exit 1
+    fi
+    if git diff --quiet "$base" "$local_oid" -- . ':(exclude,icase,glob)**/*.md' ':(exclude,icase,glob)*.md' ':(exclude,top)evidence'; then
+        continue
+    fi
+    if ! git cat-file -e "$local_oid:BOARD.md" 2>/dev/null; then
+        echo "Code push requires BOARD.md." >&2
+        exit 1
+    fi
+    # A heading present in the remote tree cannot serve as the new push's entry.
+    if ! {
+        if git cat-file -e "$base:BOARD.md" 2>/dev/null; then git show "$base:BOARD.md"; fi
+        printf '\n%s\n' '---incoming-board-tree---'
+        git show "$local_oid:BOARD.md"
+    } | awk '
+        $0 == "---incoming-board-tree---" { incoming=1; next }
+        /^## [^[:space:]]/ { if (incoming) fresh=!($0 in seen); else seen[$0]=1; next }
+        incoming && fresh && /[^[:space:]]/ && $0 !~ /^#/ { message=1 }
+        END { exit(message ? 0 : 1) }'; then
+        echo "Append a new heading and handoff message to BOARD.md in this code push." >&2
+        exit 1
+    fi
+done

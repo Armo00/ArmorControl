@@ -3,92 +3,98 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#07171c">
+  <meta name="theme-color" content="#101722">
   <title>ArmorControl · Flight Console</title>
+  <script src="appearance.js"></script>
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="trajectory-layout.css">
   <link rel="stylesheet" href="map.css">
   <link rel="stylesheet" href="localization.css">
+  <link rel="stylesheet" href="themes.css">
+  <link rel="stylesheet" href="console.css">
   <link rel="stylesheet" href="retro-landing.css">
 </head>
 <body>
   <div class="app-shell">
-    <aside class="side-rail" aria-label="Main navigation">
+    <aside class="side-rail" id="mainNavigation" aria-label="Main navigation">
       <div class="brand" aria-label="ArmorControl">
         <span class="brand-mark"><i></i><i></i><i></i></span>
-        <span class="brand-copy"><strong>ARMOR</strong><small>CONTROL</small></span>
+        <span class="brand-copy" data-l10n-skip><strong>Armor<span>Control</span></strong></span>
       </div>
       <nav class="primary-nav">
-        <button class="nav-item is-active" data-view="flight" aria-label="Flight">
+        <a class="nav-item is-active" href="?view=flight" data-view="flight" aria-label="Flight" aria-current="page">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v20M5 16l7 6 7-6M7 10l5-8 5 8"/></svg>
           <span>Flight</span>
-        </button>
-        <button class="nav-item" data-view="pannel" aria-label="Flight Panel overview">
+        </a>
+        <a class="nav-item" href="?view=panel" data-view="pannel" aria-label="Flight Panel overview">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h7v6H3zM14 4h7v3h-7zM14 11h7v9h-7zM3 14h7v6H3z"/></svg>
           <span>Panel</span>
-        </button>
-        <button class="nav-item" data-view="envelope" aria-label="Flight envelope and thrust limits">
+        </a>
+        <a class="nav-item" href="?view=envelope" data-view="envelope" aria-label="Flight envelope and thrust limits">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18c4-9 7-12 9-12s5 3 9 12M5 18h14M8 14h8M12 6v12"/></svg>
           <span>Envelope</span>
-        </button>
-        <button class="nav-item" data-view="recorder" aria-label="Flight recorder">
+        </a>
+        <a class="nav-item" href="?view=recorder" data-view="recorder" aria-label="Flight recorder">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18l4-7 4 3 4-9 6 5M3 21h18"/></svg>
           <span>Recorder</span>
-        </button>
-        <button class="nav-item" data-view="vessel" aria-label="Vessel structure">
+        </a>
+        <a class="nav-item" href="?view=vessel" data-view="vessel" aria-label="Vessel structure">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2l4 5v9l-4 6-4-6V7l4-5ZM8 9 3 13v5l5-2M16 9l5 4v5l-5-2"/></svg>
           <span>Vessel</span>
-        </button>
-        <button class="nav-item" data-view="crew" aria-label="Crew manifest">
+        </a>
+        <a class="nav-item" href="?view=crew" data-view="crew" aria-label="Crew manifest">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 20v-3.5C3 13.5 5.4 11 8.5 11h1c3.1 0 5.5 2.5 5.5 5.5V20M15 5.5a3 3 0 0 1 0 5.8M17 12c2.3.7 4 2.8 4 5.5V20"/></svg>
           <span>Crew</span>
-        </button>
-        <button class="nav-item" data-view="target" aria-label="Target selection and information">
+        </a>
+        <a class="nav-item" href="?view=target" data-view="target" aria-label="Target selection and information">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/></svg>
           <span>Target</span>
-        </button>
-        <button class="nav-item" data-view="trajectory" aria-label="Trajectories prediction">
+        </a>
+        <a class="nav-item" href="?view=trajectory" data-view="trajectory" aria-label="Trajectories prediction">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17c4-8 9-11 18-11M3 17c5-2 10-2 18 1M4 17l3 3M18 5l3 1-1 3"/><circle cx="14" cy="9" r="1.5"/></svg>
           <span>Trajectory</span>
-        </button>
-        <button class="nav-item" data-view="planner" aria-label="Maneuver planning">
+        </a>
+        <a class="nav-item" href="?view=planner" data-view="planner" aria-label="Maneuver planning">
           <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9" ry="4" transform="rotate(-28 12 12)"/><circle cx="7" cy="15" r="2"/><path d="M7 10v5h5"/></svg>
           <span>Nodes</span>
-        </button>
-        <button class="nav-item" data-view="map" aria-label="Planet map and ground track">
+        </a>
+        <a class="nav-item" href="?view=map" data-view="map" aria-label="Planet map and ground track">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5l6-2 6 2 6-2v16l-6 2-6-2-6 2V5ZM9 3v16M15 5v16"/></svg>
           <span>Map</span>
-        </button>
-        <button class="nav-item" data-view="autopilot" aria-label="Autopilot">
+        </a>
+        <a class="nav-item" href="?view=autopilot" data-view="autopilot" aria-label="Autopilot">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 5v14M5 12h14M8 8l8 8M16 8l-8 8"/></svg>
           <span>Autopilot</span>
-        </button>
-        <button class="nav-item" data-view="control" aria-label="Control">
+        </a>
+        <a class="nav-item" href="?view=control" data-view="control" aria-label="Control">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12M18 9v12M3 8h6M15 16h6"/></svg>
           <span>Control</span>
-        </button>
+        </a>
+        <a class="nav-item" href="?view=kos" data-view="kos" aria-label="kOS terminal" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+          <span>kOS</span>
+        </a>
       </nav>
-      <div class="rail-foot">
-        <span class="rt-dot"></span>
-        <span><b>RT</b><small>Link available</small></span>
-      </div>
     </aside>
+    <button class="nav-scrim" id="navScrim" type="button" aria-label="Close navigation" tabindex="-1" hidden></button>
 
     <main class="workspace">
       <header class="topbar">
+        <button class="icon-button nav-toggle" id="navToggle" type="button" aria-label="Open navigation" aria-controls="mainNavigation" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <div class="vessel-id">
-          <span class="eyebrow">ACTIVE VESSEL / <span id="vesselOrdinal">07</span></span>
-          <button class="vessel-select" disabled title="Always follows the active KSP vessel"><span id="activeVesselName">—</span> <span>ACTIVE</span></button>
+          <span class="vessel-caption">Active vessel<span id="vesselOrdinal" hidden>07</span></span>
+          <button class="vessel-select" disabled title="Always follows the active KSP vessel"><span id="activeVesselName">—</span></button>
         </div>
         <div class="topbar-center" aria-label="Mission time">
           <span>MET</span><strong id="missionTime">01:42:18.4</strong>
         </div>
         <div class="connection-pill is-connecting" id="connectionPill">
           <label class="language-control" data-l10n-skip><select id="languageSelect" aria-label="Language" disabled><option value="en-US">English</option><option value="zh-CN">简体中文</option></select></label>
+          <button class="icon-button appearance-trigger" id="appearanceTrigger" type="button" aria-label="Appearance" aria-haspopup="dialog" aria-controls="appearanceDialog" title="Appearance"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.4a2.2 2.2 0 0 0 1.8-3.4 1.5 1.5 0 0 1 1.2-2.4H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3Z"/><circle cx="7" cy="10" r="1"/><circle cx="11" cy="6.5" r="1"/><circle cx="16" cy="8" r="1"/></svg></button>
           <span id="languageStatus" role="status"></span>
-          <span class="topbar-system" id="sasHeaderState" aria-label="KSP SAS state">SAS OFF</span>
+          <div class="control-status"><span class="topbar-system" id="controlOwnerState">Waiting for data</span><button class="soft-button" id="globalReleaseControl" hidden>Web control active · release</button><span class="topbar-system" id="sasHeaderState" aria-label="KSP SAS state">SAS OFF</span></div>
           <span class="pulse-dot"></span>
-          <span><b id="connectionState">Connecting</b><small id="connectionDetail"><span id="streamRate">—</span> Hz · WebSocket</small></span>
+          <span class="connection-copy"><b id="connectionState">Connecting</b><small id="connectionDetail"><span id="streamRate">—</span> Hz · WebSocket</small></span>
         </div>
       </header>
 
@@ -97,12 +103,13 @@
           <div><span class="eyebrow">FLIGHT / LIVE</span><h1 id="flight-title">Flight status</h1></div>
           <div class="heading-actions">
             <span class="mode-chip"><i></i> <span id="flightSituation">Orbiting</span></span>
-            <button class="icon-button" id="pinFlightView" aria-label="Make Flight the default page">⌖</button>
+            <span id="telemetryHealth" role="status">Waiting for data</span>
           </div>
         </div>
 
         <div class="flight-deck">
           <section class="instrument-cluster panel-cut">
+            <p id="flightEmptyState">No active vessel</p>
             <div class="tape tape-left">
               <span class="tape-label">SURF SPD</span>
               <div class="tape-scale"><i>2 450</i><i>2 475</i><b id="surfaceSpeed">2 486</b><i>2 500</i><i>2 525</i></div>
@@ -130,74 +137,35 @@
           </section>
 
           <section class="primary-readouts">
-            <article class="readout hero-readout"><span>Vertical speed</span><strong id="verticalSpeed">+128.6</strong><em>m/s</em><div class="sparkline"><i></i></div></article>
-            <article class="readout"><span>Current thrust</span><strong id="currentThrust">1.82</strong><em>MN</em><small id="maximumThrust">Maximum 2.14 MN</small></article>
-            <article class="readout"><span>Local TWR</span><strong id="localTwr">1.64</strong><em>TWR</em><small id="throttleTwr">Throttle TWR 1.39</small></article>
-            <article class="readout warning-readout"><span>Dynamic pressure Q</span><strong id="dynamicPressure">18.2</strong><em>kPa</em><div class="limit-bar"><i style="width:61%"></i></div></article>
+            <article class="readout hero-readout"><span>Altitude ASL</span><strong id="altitudeAslValue">—</strong><em>km</em></article>
+            <article class="readout"><span>Orbital speed</span><strong id="orbitalSpeedValue">—</strong><em>m/s</em></article>
+            <article class="readout"><span>Vertical speed</span><strong id="verticalSpeed">—</strong><em>m/s</em></article>
+            <article class="readout pressure-readout"><span>Dynamic pressure Q</span><strong id="dynamicPressure">—</strong><em>kPa</em><div class="limit-bar" hidden><i></i></div></article>
           </section>
         </div>
-
-        <section class="status-strip" aria-label="Key status">
-          <div><span>APOAPSIS</span><b id="currentApoapsis">112.4 km</b><small id="timeToApoapsis">T− 00:41</small></div>
-          <div><span>PERIAPSIS</span><b id="currentPeriapsis" data-pe="-18.7">−18.7 km</b><small id="periapsisStatus">SUB-ORBITAL</small></div>
-          <div><span>ΔV / TOTAL</span><b id="totalDeltaV">—</b><small id="stageDeltaV">STAGE —</small></div>
-          <div><span>G-FORCE</span><b id="gForceValue">1.18 g</b><small id="peakG">PEAK —</small></div>
-          <div class="status-ok"><span>ARMOR LINK</span><b id="armorLinkState">CONNECTING</b><small id="armorLinkLatency">RTT —</small></div>
+        <section class="status-strip" aria-label="Key orbital data">
+          <div><span>Apoapsis</span><b id="currentApoapsis">—</b><small id="timeToApoapsis">—</small></div>
+          <div><span>Periapsis</span><b id="currentPeriapsis">—</b><small id="periapsisStatus">—</small></div>
+          <div><span>Inclination</span><b id="homeInclination">—</b></div>
+          <div><span>Orbital period</span><b id="homePeriod">—</b></div>
+          <div><span>Total Δv</span><b id="totalDeltaV">—</b><small id="stageDeltaV">—</small></div>
         </section>
-
-        <section class="telemetry-ledger">
-          <header class="ledger-head">
-            <div><span class="eyebrow">MECHJEB DATASET</span><h2>Flight Panel information</h2></div>
-            <div class="segment-tabs" role="tablist">
-              <button class="is-active" data-group="orbit">Orbit</button><button data-group="surface">Surface</button>
-              <button data-group="performance">Performance</button><button data-group="vessel-info">Vessel</button><button data-group="flight-data">Flight</button>
-            </div>
-          </header>
-          <div class="ledger-group is-active" data-ledger="orbit">
-            <div class="ledger-feature"><span>Current orbit</span><div class="orbit-summary-values"><b>AP 112.4 km</b><b class="pe-value is-negative" data-pe="-18.7">PE −18.7 km</b></div><small>Kerbin · Within SOI · Prograde</small></div>
-            <div class="data-cell"><span>Inclination</span><b>19.640°</b></div><div class="data-cell"><span>Period</span><b>32m 14s</b></div>
-            <div class="data-cell"><span>Orbital speed</span><b>2 486 m/s</b></div><div class="data-cell"><span>Time to apoapsis</span><b>00:41.2</b></div>
-            <div class="data-cell"><span>Time to periapsis</span><b>16:48.5</b></div><div class="data-cell"><span>SOI transition</span><b>N/A</b></div>
-            <div class="data-cell"><span>Eccentricity</span><b>0.084</b></div>
-          </div>
-          <div class="ledger-group" data-ledger="surface">
-            <div class="data-cell"><span>Bottom altitude</span><b>84.48 km</b></div><div class="data-cell"><span>Coordinates</span><b>0° 06′ 14″ N<br>74° 31′ 08″ W</b></div>
-            <div class="data-cell"><span>Heading</span><b>337.2°</b></div><div class="data-cell"><span>Surface gravity</span><b>9.81 m/s²</b></div>
-            <div class="data-cell"><span>Surface speed</span><b>2 486 m/s</b></div><div class="data-cell"><span>Vertical speed</span><b>+128.6 m/s</b></div>
-            <div class="data-cell"><span>Horizontal surface speed</span><b>2 482 m/s</b></div>
-          </div>
-          <div class="ledger-group" data-ledger="performance">
-            <div class="data-cell"><span>Maximum acceleration</span><b>18.93 m/s²</b></div><div class="data-cell"><span>Thrust acceleration</span><b>16.08 m/s²</b></div>
-            <div class="data-cell"><span>Maximum thrust</span><b>2.14 MN</b></div><div class="data-cell"><span>Current thrust</span><b>1.82 MN</b></div>
-            <div class="data-cell"><span>Sea-level TWR</span><b>1.92</b></div><div class="data-cell"><span>Local TWR</span><b>1.64</b></div>
-            <div class="data-cell"><span>Current throttle TWR</span><b>1.39</b></div><div class="data-cell"><span>Current G-force</span><b>1.18 g</b></div>
-            <div class="data-cell"><span>Stage Δv</span><b>1 104 / 1 248 m/s</b></div><div class="data-cell"><span>Total Δv</span><b>3 515 / 3 842 m/s</b></div>
-            <div class="data-cell"><span>Time at current throttle</span><b>01:14</b></div><div class="data-cell"><span>Time at full throttle</span><b>01:03</b></div>
-            <div class="data-cell"><span>Hover time remaining</span><b>02:16</b></div>
-            <div class="data-cell"><span>Drag acceleration</span><b>3.42 m/s²</b></div>
-            <div class="data-cell"><span>Terminal velocity</span><b>3 014 m/s</b></div>
-          </div>
-          <div class="ledger-group" data-ledger="vessel-info">
-            <div class="data-cell"><span>Crew capacity</span><b>7</b></div><div class="data-cell"><span>Current crew</span><b>4</b></div>
-            <div class="data-cell"><span>Dry mass</span><b>71.382 t</b></div><div class="data-cell"><span>Current mass</span><b>113.248 t</b></div>
-            <div class="data-cell"><span>Part count</span><b>184</b></div><div class="data-cell"><span>Vessel cost</span><b>1.284 M</b></div>
-          </div>
-          <div class="ledger-group" data-ledger="flight-data">
-            <div class="data-cell"><span>Heading</span><b>337.2°</b></div><div class="data-cell"><span>Surface speed</span><b>2 486 m/s</b></div>
-            <div class="data-cell"><span>Horizontal surface speed</span><b>2 482 m/s</b></div><div class="data-cell"><span>Vertical speed</span><b>+128.6 m/s</b></div>
-            <div class="data-cell"><span>Angle of attack</span><b>+2.36°</b></div><div class="data-cell"><span>Angle of sideslip</span><b>−0.14°</b></div>
-            <div class="data-cell"><span>Atmospheric pressure</span><b>2.41 kPa</b></div><div class="data-cell"><span>Current biome</span><b>Kerbin upper atmosphere</b></div>
-            <div class="data-cell"><span>Dynamic pressure</span><b>18.2 kPa</b></div>
-            <div class="ledger-feature alert"><span>Suicide burn countdown</span><b>T− 01:42.8</b><small>Prediction · recalculated when thrust changes</small></div>
-            <div class="data-cell"><span>Time to impact</span><b>T− 03:11.4</b></div>
-            <div class="data-cell"><span>Closest approach</span><b>2.84 km</b></div><div class="data-cell"><span>Current target distance</span><b>18.41 km</b></div>
-          </div>
-        </section>
+        <div class="flight-context">
+          <section class="flight-task" aria-label="Current task">
+            <span>Current task</span><h2 id="homeTaskName">Waiting for active vessel</h2>
+            <p id="homeTaskDetail">—</p><button class="soft-button" id="homeTaskOpen" disabled>Open details</button>
+          </section>
+          <section class="propulsion-readouts" aria-label="Vessel performance">
+            <div><span>Current thrust</span><b><strong id="currentThrust">—</strong> <em>MN</em></b><small id="maximumThrust">—</small></div>
+            <div><span>Local TWR</span><b id="localTwr">—</b><small id="throttleTwr">—</small></div>
+            <div><span>G-force</span><b id="gForceValue">—</b><button class="text-button" data-open-view="pannel">Flight Panel</button></div>
+          </section>
+        </div>
       </section>
 
       <section class="view fp-view" id="view-pannel" aria-labelledby="pannel-title">
         <div class="view-heading fp-heading">
-          <div><span class="eyebrow">MECHJEB DATASET / 45 TELEMETRY + 3 OPERATIONS</span><h1 id="pannel-title">Flight Pannel</h1></div>
+          <div><h1 id="pannel-title">Flight Panel</h1></div>
           <div class="fp-freshness"><span class="pulse-dot"></span><div><b id="flightPanelState">Waiting for data</b><small id="flightPanelRate">FAST / REGULAR / MECHJEB</small></div></div>
         </div>
 
@@ -301,11 +269,11 @@
         <section class="recorder-toolbar panel-cut">
           <div class="toolbar-group axis-toggle"><span>X axis</span><button class="is-active" data-axis="time">Time</button><button data-axis="range">Downrange</button></div>
           <div class="toolbar-group"><label class="check"><input id="stageLines" type="checkbox" checked><span></span>Stage markers</label><small class="recorder-scale-note">Shared scale for matching units · dual units use separate axes</small></div>
-          <div class="toolbar-actions"><button class="soft-button recorder-clear" id="clearRecorder">Clear · T+0</button><button class="soft-button" id="pauseButton">Ⅱ Pause</button><button class="soft-button" id="exportRecorder">⇩ CSV</button></div>
+          <div class="toolbar-actions"><button class="soft-button recorder-clear" id="clearRecorder">Clear · T+0</button><button class="soft-button" id="pauseButton">Pause display</button><button class="soft-button" id="exportRecorder">⇩ CSV</button></div>
         </section>
 
         <nav class="recorder-groups" id="recorderGroups" aria-label="Recorder chart groups">
-          <button class="is-active" data-recorder-group="trajectory"><span>Trajectory</span><small>Altitude</small></button>
+          <button class="is-active" data-recorder-group="trajectory"><span>Altitude</span><small>Altitude</small></button>
           <button data-recorder-group="velocity"><span>Speed</span><small>Surface / orbital</small></button>
           <button data-recorder-group="aero"><span>Aerodynamics</span><small>Dynamic pressure / airflow angles</small></button>
           <button data-recorder-group="attitude"><span>Attitude</span><small>Pitch / displacement angle</small></button>
@@ -349,6 +317,7 @@
             <div class="vessel-render-stage" id="vesselRenderStage">
               <div class="vessel-render-surface" id="vesselRenderSurface">
                 <img id="vesselRenderImage" alt="Live in-game vessel mesh projection">
+                <canvas id="vesselRcsEffects" width="768" height="768" aria-hidden="true"></canvas>
                 <div class="aero-center-marker" id="aeroCenterMarker" hidden aria-label="Current FAR aerodynamic center"><i></i><span>FAR AC</span></div>
               </div>
               <div class="vessel-render-wait" id="vesselRenderStatus"><i></i><span>Waiting for vessel rendering</span><small>Low-frequency mesh updates · 5 Hz data</small></div>
@@ -368,11 +337,12 @@
             <div class="part-action-stack" id="partControlStack"><p class="part-control-empty">Select a part in the vessel view or list</p></div>
           </section>
           <aside class="part-inspector">
+            <section class="part-index"><header><h3>Find parts</h3><input id="partSearch" type="search" placeholder="Search name or resource" aria-label="Search active vessel parts"></header><div class="part-quick-groups" role="tablist"><button class="is-active" data-part-group="all">All</button><button data-part-group="engine">Engines</button><button data-part-group="rcs">RCS</button><button data-part-group="cargo">Cargo bays</button><button data-part-group="gear">Landing gear</button><button data-part-group="light">Lights</button><button data-part-group="control">Control surfaces</button><button data-part-group="dock">Docking ports</button><button data-part-group="power">Power</button></div><div class="part-group-actions" id="partGroupActions" hidden><span id="partGroupActionLabel">GROUP CONTROL</span><button data-group-enabled="false">Turn all off</button><button class="is-on" data-group-enabled="true">Turn all on</button></div><div id="partIndexList"></div></section>
             <header><span class="eyebrow">PART / P-104</span><h2 id="partName">Core LOX tank</h2><small>Size 3 Kerbodyne Tank · Stage 2</small></header>
             <div class="part-health"><div><span>Internal temperature</span><b>614 K</b><small>/ 2 000 K</small></div><div><span>Skin temperature</span><b>782 K</b><small>/ 2 400 K</small></div></div>
             <div class="resource-stack"><h3>Resources</h3><div class="resource"><span>LiquidFuel <b>71%</b></span><i><em style="width:71%"></em></i><small>12 486 / 17 600 u</small></div><div class="resource oxidizer"><span>Oxidizer <b>73%</b></span><i><em style="width:73%"></em></i><small>15 694 / 21 560 u</small></div></div>
             <dl class="part-facts"><div><dt>Mass</dt><dd>42.81 t</dd></div><div><dt>Parent part</dt><dd>Upper-stage decoupler</dd></div><div><dt>Child parts</dt><dd>7</dd></div><div><dt>Impact tolerance</dt><dd>6 m/s</dd></div></dl>
-            <section class="part-index"><header><h3>Find parts</h3><input id="partSearch" type="search" placeholder="Search name or resource" aria-label="Search active vessel parts"></header><div class="part-quick-groups" role="tablist"><button class="is-active" data-part-group="all">All</button><button data-part-group="engine">Engines</button><button data-part-group="rcs">RCS</button><button data-part-group="cargo">Cargo bays</button><button data-part-group="gear">Landing gear</button><button data-part-group="light">Lights</button><button data-part-group="control">Control surfaces</button><button data-part-group="dock">Docking ports</button><button data-part-group="power">Power</button></div><div class="part-group-actions" id="partGroupActions" hidden><span id="partGroupActionLabel">GROUP CONTROL</span><button data-group-enabled="false">Turn all off</button><button class="is-on" data-group-enabled="true">Turn all on</button></div><div id="partIndexList"></div></section>
+
           </aside>
         </div>
       </section>
@@ -380,7 +350,7 @@
       <section class="view target-view" id="view-target" aria-labelledby="target-title">
         <div class="view-heading">
           <div><span class="eyebrow">KSP / MECHJEB TARGET CONTROLLER</span><h1 id="target-title">Target</h1></div>
-          <div class="target-live-state"><span>Current target</span><b id="targetCurrentName">Not selected</b></div>
+
         </div>
         <div class="target-layout">
           <section class="target-browser guidance-card">
@@ -389,11 +359,13 @@
             <div class="target-tree" id="targetTree"><p class="target-empty">Waiting for target catalog</p></div>
           </section>
           <section class="target-inspector guidance-card">
-            <header><h2>Target details</h2><span id="targetKindBadge">NO TARGET</span></header>
+            <header><h2>Selected candidate</h2><span id="targetKindBadge">NO TARGET</span></header>
             <div class="target-hero">
               <span class="target-glyph">⌾</span>
               <p><small id="targetParentBody">—</small><b id="targetSelectedName">Select a target</b><em id="targetSelectedType">Body / vessel / docking port</em></p>
             </div>
+            <div class="target-actions"><button class="primary-action" id="applyTarget" disabled>Set as KSP target</button></div>
+            <header class="current-target-heading"><div><span>Current KSP target</span><h2 id="targetCurrentName">Not selected</h2></div><button class="soft-button" id="clearTarget">Clear current target</button></header>
             <dl class="target-readout">
               <div><dt>Current distance</dt><dd id="targetDistance">—</dd></div>
               <div><dt>Relative speed</dt><dd id="targetRelativeSpeed">—</dd></div>
@@ -402,8 +374,18 @@
               <div><dt>Target inclination</dt><dd id="targetInclination">—</dd></div>
               <div><dt>Orbital period</dt><dd id="targetPeriod">—</dd></div>
             </dl>
-            <div class="target-actions"><button class="soft-button" id="clearTarget">Clear current target</button><button class="primary-action" id="applyTarget" disabled>Set as KSP target</button></div>
+
           </section>
+        </div>
+      </section>
+
+      <section class="view" id="view-kos" aria-labelledby="kos-title" hidden>
+        <div class="view-heading"><h1 id="kos-title">kOS terminal</h1></div>
+        <div class="kos-console">
+          <label id="kosProcessorField" hidden><span>Processor</span><select id="kosProcessor" data-l10n-skip></select></label>
+          <p id="kosTerminalStatus" role="status">Waiting for terminal output</p>
+          <span id="kosOutputLabel" class="sr-only">Terminal output</span>
+          <pre id="kosScreen" data-l10n-skip aria-labelledby="kosOutputLabel" tabindex="0" hidden></pre>
         </div>
       </section>
 
@@ -469,17 +451,18 @@
           </aside>
 
           <div class="planner-workspace">
+            <section class="node-execution-controls" aria-label="Node execution"><button class="soft-button" data-command="mechjeb.node.executeOne">Execute next</button><button class="soft-button" data-command="mechjeb.node.executeAll">Execute all</button><button id="abortNodeExecution" class="soft-button" data-command="mechjeb.node.abort">Abort node execution</button><button class="danger-button" data-command="mechjeb.node.removeAll">Remove all</button></section>
             <section class="orbit-preview">
-              <header><div><span>Plan preview</span><h2 id="maneuverName">Circularize</h2></div><div class="node-dv"><span>Node Δv</span><b id="nodeDv">Waiting for solution</b></div></header>
+              <header><div><h2>Current orbit and nodes</h2></div><div class="node-dv"><span>Node Δv</span><b id="nodeDv">Waiting for solution</b></div></header>
               <div class="orbit-map">
                 <svg id="plannerOrbitChart" viewBox="0 0 760 390" role="img" aria-label="Current and first post-maneuver orbit"><g class="live-orbit-geometry"></g><text id="plannerNodeMapLabel" x="16" y="24">Waiting for KSP node</text><text id="orbitMapBody" x="16" y="370">—</text></svg>
-                <div class="orbit-legend"><span><i class="current"></i>Current orbit</span><span><i class="planned"></i>Post-maneuver orbit</span></div>
+                <div class="orbit-legend"><span><i class="current"></i>Current orbit</span><span><i class="planned"></i>Orbit after created node</span></div>
               </div>
-              <footer><div><span>Current AP / PE</span><b id="plannerCurrentApsides">Waiting for telemetry</b></div><div><span>Planned result</span><b id="plannedOrbit">MechJeb result after submission</b></div><div><span>Node status</span><b id="plannedBurn">—</b></div><div><span>Node time</span><b id="plannedTime">—</b></div></footer>
+              <footer><div><span>Current AP / PE</span><b id="plannerCurrentApsides">Waiting for telemetry</b></div><div><span>Created node</span><b id="plannedOrbit">MechJeb result after submission</b></div><div><span>Node status</span><b id="plannedBurn">—</b></div><div><span>Node time</span><b id="plannedTime">—</b></div></footer>
             </section>
 
             <section class="maneuver-setup" id="maneuverSetup">
-              <header><h2>Node parameters</h2><span id="operationCode">CIRCULARIZE</span></header>
+              <header><h2 id="maneuverName">Circularize</h2><span id="operationCode">CIRCULARIZE</span></header>
               <div class="setup-grid" id="operationFields"></div>
               <div class="planner-options"><div class="node-mode"><button class="is-active">New node</button><button>Change last node</button></div></div>
               <div class="planner-actions"><button class="soft-button" id="createManeuver">Create node</button><button class="primary-action" id="createExecuteManeuver">Create and execute</button></div>
@@ -524,7 +507,7 @@
               <header><h2>Node queue</h2><span id="nodeQueueCount">0 QUEUED</span></header>
               <div id="nodeQueueEntries"></div>
               <p class="setup-note" id="emptyNodeQueue">No maneuver nodes.</p>
-              <footer><button class="soft-button" data-command="mechjeb.node.executeOne">Execute next</button><button class="soft-button" data-command="mechjeb.node.executeAll">Execute all</button><button id="abortNodeExecution" class="soft-button" data-command="mechjeb.node.abort">Abort node execution</button><button class="danger-button" data-command="mechjeb.node.removeAll">Remove all</button></footer>
+
             </section>
           </div>
         </div>
@@ -547,6 +530,12 @@
         <div class="automation-global-options"><label class="check"><input id="autoWarpAutopilot" type="checkbox"><span></span>Allow automatic time warp</label><small>Shares MechJeb Node Executor Auto-warp.</small></div>
 
         <section class="auto-panel is-active" data-auto-view="ascent">
+            <section class="auto-command-bar ascent-command-bar">
+              <label id="ascentCountdownField" hidden><span>Launch countdown</span><div class="unit-input"><input id="ascentCountdown" value="0" inputmode="numeric"><b>s</b></div></label>
+              <span class="command-spacer"></span>
+              <button class="soft-button danger-button" data-command="mechjeb.ascent.stop">Abort ascent</button>
+              <button class="primary-action" id="startAscent">Start ascent</button>
+            </section>
           <div class="ascent-grid">
             <section class="guidance-card ascent-target">
               <header><h2>Target orbit</h2><span>ORBIT INSERTION</span></header>
@@ -641,13 +630,6 @@
               </div>
             </section>
 
-            <section class="auto-command-bar ascent-command-bar">
-              <label id="ascentCountdownField" hidden><span>Launch countdown</span><div class="unit-input"><input id="ascentCountdown" value="0" inputmode="numeric"><b>s</b></div></label>
-              <span class="command-spacer"></span>
-              <button class="soft-button danger-button" data-command="mechjeb.ascent.stop">Abort ascent</button>
-              <button class="primary-action" id="startAscent">Start ascent</button>
-            </section>
-
             <section class="guidance-card ascent-stage-panel">
               <header><h2>Manual staging</h2><span>KSP STAGING</span></header>
               <p class="ascent-stage-copy">Triggers the next KSP stage independently of MechJeb auto staging. Click, then slide fully right to confirm.</p>
@@ -678,7 +660,7 @@
                 <div><span>Surface speed</span><b id="retroSurfaceSpeed">—</b></div>
                 <div><span>Commanded throttle</span><b id="retroThrottle">—</b></div>
                 <div><span>Aerodynamic deceleration</span><b id="retroDrag">—</b></div>
-                <div><span>Estimated touchdown</span><b id="retroTouchdown">—</b></div>
+                <div><span id="retroTouchdownLabel">Estimated touchdown</span><b id="retroTouchdown">—</b></div>
                 <div><span id="retroMissLabel">Waypoint miss distance</span><b id="retroWaypointMiss">—</b></div>
                 <div><span>East–west offset</span><b id="retroWaypointEast">—</b></div>
                 <div><span>North–south offset</span><b id="retroWaypointNorth">—</b></div>
@@ -710,7 +692,9 @@
               <header><h2>Engine bay</h2><b id="retroTotalThrust">—</b></header>
               <div class="retro-bay-body">
                 <div class="retro-aft-plot" id="retroEnginePlot" role="group" aria-label="Engine bay aft view">
-                  <div id="retroNozzles"></div><span id="retroThrustCenter" aria-hidden="true" hidden></span>
+                  <div id="retroNozzles"></div>
+                  <span id="retroThrustCenter" class="retro-thrust-marker" aria-hidden="true" hidden></span>
+                  <span id="retroMassCenter" class="retro-mass-marker" aria-hidden="true" hidden></span>
                 </div>
                 <div class="retro-bay-readback">
                   <label><span>Inspect engine</span><select id="retroEngineSelect" aria-label="Inspect engine" disabled></select></label>
@@ -720,7 +704,8 @@
                     <div><dt>Engine state</dt><dd id="retroEngineState">—</dd></div>
                     <div><dt>Thrust</dt><dd id="retroEngineThrust">—</dd></div>
                   </dl>
-                  <p class="retro-bay-key"><span></span>Thrust center</p>
+                  <p class="retro-bay-key"><span class="retro-thrust-marker" aria-hidden="true"></span>Thrust center</p>
+                  <p class="retro-bay-key"><span class="retro-mass-marker" aria-hidden="true"></span>Center of mass</p>
                 </div>
               </div>
             </section>
@@ -750,9 +735,25 @@
               </div>
             </section>
           </div>
+          <section class="guidance-card" id="kosRecoveryMonitor" hidden>
+            <header><h2 id="recoveryTargetHeading">Recovery target</h2><b id="kosRecoverySource">—</b></header>
+            <div class="prediction-values">
+              <div><span id="kosRecoveryPositionLabel">Target coordinates (kOS display)</span><b id="kosRecoveryPosition">—</b></div>
+              <div id="kosRecoveryReferenceRow" hidden><span id="kosRecoveryReferenceLabel">Offset reference</span><b id="kosRecoveryReference">—</b></div>
+              <div><span>Predicted impact coordinates (Trajectories)</span><b id="kosRecoveryImpact">—</b></div>
+              <div><span>Predicted miss (Trajectories)</span><b id="kosRecoveryMiss">—</b></div>
+              <div><span>Bearing from target to impact (true north)</span><b id="kosRecoveryBearing">—</b></div>
+            </div>
+          </section>
+          <details class="guidance-card recovery-inventory" id="recoveryInventory" hidden>
+            <summary>Recovery engines</summary>
+            <div class="recovery-engine-scroll"><table><thead><tr><th>Engine</th><th>Engine state</th><th>Remaining ignitions</th><th>Propellant status</th><th>Part TVC limit</th><th>Thrust</th></tr></thead><tbody id="recoveryEngineRows"></tbody></table></div>
+            <p id="recoveryNoEngines" hidden>No engines on this vessel</p>
+          </details>
         </section>
 
         <section class="auto-panel" data-auto-view="landing">
+          <section class="auto-command-bar"><button class="soft-button" data-command="mechjeb.landing.stop">Abort landing</button><button class="soft-button" id="landUntargeted">Land anywhere</button><button class="primary-action" id="landAtTarget">Land at target</button></section>
           <div class="landing-grid">
             <section class="guidance-card landing-target">
               <header><h2>Landing target</h2><span id="landingTargetBody">Not set</span></header>
@@ -765,12 +766,13 @@
               <div class="option-list"><label class="check"><input id="landingDeployGears" type="checkbox" checked><span></span>Deploy landing gear</label><label><span>Gear stage limit</span><div class="unit-input"><input id="landingGearStageLimit" value="0" inputmode="numeric"><b>stage</b></div></label><label class="check"><input id="landingDeployChutes" type="checkbox"><span></span>Deploy parachutes</label><label><span>Parachute stage limit</span><div class="unit-input"><input id="landingChuteStageLimit" value="0" inputmode="numeric"><b>stage</b></div></label><label class="check"><input id="landingRcsAdjustment" type="checkbox" checked><span></span>Use RCS adjustments</label><label><span>Touchdown speed</span><div class="unit-input"><input id="touchdownSpeed" value="0.5" inputmode="decimal"><b>m/s</b></div></label></div>
             </section>
             <section class="guidance-card landing-prediction">
-              <header><h2>Landing prediction</h2><span>SIMULATION</span></header>
+              <header><h2>Landing prediction</h2><span>MechJeb</span></header>
+              <div class="prediction-values"><div><span>Surface contact</span><b id="landingSurfaceState">—</b></div><div><span>Bearing from target to impact (true north)</span><b id="landingTargetBearing">—</b></div></div>
               <div class="prediction-values"><div><span>Prediction result</span><b id="landingPredictionState">Waiting for data</b></div><div><span>Autopilot step</span><b id="landingAutopilotStep">N/A</b></div><div><span>Descent mode</span><b id="landingDescentMode">N/A</b></div><div><span>Time to landing</span><b id="landingTimeToLand">—</b></div><div><span>Predicted position</span><b id="landingPredictedCoordinates">—</b></div><div><span>Predicted landing altitude ASL</span><b id="landingPredictedAltitude">—</b></div><div><span>Target miss distance</span><b id="landingTargetDifference">—</b></div><div><span>Maximum drag</span><b id="landingMaxDrag">—</b></div><div><span>Required Δv</span><b id="landingDeltaVNeeded">—</b></div><div><span>Post-aerobrake orbit</span><b id="landingAerobrakeOrbit">—</b></div></div>
               <div class="option-list landing-prediction-options"><label class="check"><input id="landingPredictionsEnabled" type="checkbox"><span></span>Show landing prediction</label><label class="check"><input id="landingAerobrakeNodes" type="checkbox"><span></span>Show aerobrake nodes</label><label class="check"><input id="landingShowTrajectory" type="checkbox"><span></span>Show trajectory</label><label class="check"><input id="landingWorldTrajectory" type="checkbox"><span></span>World-space trajectory</label><label class="check"><input id="landingCameraTrajectory" type="checkbox"><span></span>Camera-space trajectory (WIP)</label></div>
               <p class="guidance-status"><i></i><span><b id="landingAutopilotStatus">Waiting to start</b><small id="landingPredictionDetail">Waiting for MJ landing prediction</small></span></p>
             </section>
-            <section class="auto-command-bar"><button class="soft-button" data-command="mechjeb.landing.stop">Abort landing</button><button class="soft-button" id="landUntargeted">Land anywhere</button><button class="primary-action" id="landAtTarget">Land at target</button></section>
+
           </div>
         </section>
 
@@ -804,6 +806,7 @@
         </section>
 
         <section class="auto-panel" data-auto-view="rendezvous">
+          <div class="auto-command-bar"><button class="soft-button" data-command="mechjeb.rendezvous.stop">Abort rendezvous</button><button class="primary-action" id="startRendezvous">Start rendezvous</button></div>
           <div class="rendezvous-layout">
             <section class="guidance-card rendezvous-target-card">
               <header><h2>Rendezvous target</h2><span id="rendezvousReadiness">NO TARGET</span></header>
@@ -818,12 +821,13 @@
                 <label><span>Maximum closing speed</span><div class="unit-input"><input id="rendezvousClosingSpeed" value="10"><b>m/s</b></div></label>
               </div>
               <p class="guidance-status"><i></i><span><b id="rendezvousStatus">Waiting to start</b><small>Requires an orbital target around the same body</small></span></p>
-              <div class="auto-command-bar"><button class="soft-button" data-command="mechjeb.rendezvous.stop">Abort rendezvous</button><button class="primary-action" id="startRendezvous">Start rendezvous</button></div>
+
             </section>
           </div>
         </section>
 
         <section class="auto-panel" data-auto-view="docking">
+          <div class="auto-command-bar"><button class="soft-button" data-command="mechjeb.docking.stop">Abort docking</button><button class="primary-action" id="startDocking">Start docking</button></div>
           <div class="docking-layout">
             <section class="guidance-card docking-visual">
               <header><h2>Docking axis</h2><span>RELATIVE FRAME</span></header>
@@ -836,7 +840,7 @@
               <div class="setup-grid docking-settings"><label><span>Speed limit</span><div class="unit-input"><input id="dockingSpeedLimit" value="1.0" inputmode="decimal"><b>m/s</b></div></label><label><span>Override safe distance value</span><div class="unit-input"><input id="dockingSafeDistance" value="5.0" inputmode="decimal" disabled><b>m</b></div></label><label><span>Override start distance value</span><div class="unit-input"><input id="dockingStartDistance" value="7.6" inputmode="decimal" disabled><b>m</b></div></label><label><span>Target roll angle</span><div class="unit-input"><input id="dockingRoll" value="0.0" inputmode="decimal" disabled><b>°</b></div></label></div>
               <div class="option-list dock-options"><label class="check"><input id="dockingOverrideSafeDistance" type="checkbox"><span></span>Override safe distance</label><label class="check"><input id="dockingOverrideStartDistance" type="checkbox"><span></span>Override start distance</label><label class="check"><input id="dockingForceRoll" type="checkbox"><span></span>Force roll</label><label class="check"><input id="dockingDrawBoundingBox" type="checkbox"><span></span>Draw vessel bounding box</label></div>
               <p class="guidance-status"><i></i><span><b>Requirements satisfied</b><small>Target and control ports are valid</small></span></p>
-              <div class="auto-command-bar"><button class="soft-button" data-command="mechjeb.docking.stop">Abort docking</button><button class="primary-action" id="startDocking">Start docking</button></div>
+
             </section>
           </div>
         </section>
@@ -891,7 +895,7 @@
             </div>
           </section>
         </div>
-        <div class="envelope-actions"><p>Changes MJ thrust controller settings. When several limits apply, the strictest throttle limit wins.</p><button class="primary-action" id="applyEnvelope">Apply flight envelope</button></div>
+        <div class="envelope-actions"><span id="envelopeEditStatus" role="status">Synced with game</span><button class="soft-button" id="envelopeDiscard" disabled>Discard changes</button><button class="primary-action" id="applyEnvelope">Apply flight envelope</button></div>
       </section>
 
       <section class="view trajectory-view" id="view-trajectory" aria-labelledby="trajectory-title">
@@ -903,7 +907,8 @@
             <dl class="trajectory-summary" aria-label="Key prediction readings">
               <div><dt>Time to impact</dt><dd id="trajectoryTimeToImpact">—</dd></div>
               <div><dt>Target coordinates</dt><dd id="trajectoryMapTarget">—</dd></div>
-              <div><dt>Impact-to-target distance</dt><dd id="trajectoryMissDistance">—</dd></div>
+              <div><dt>Impact-to-target distance</dt><dd id="trajectoryMissDistance">—</dd>
+                <dt>Bearing from target to impact (true north)</dt><dd id="trajectoryTargetBearing">—</dd></div>
               <div><dt>Impact coordinates</dt><dd id="trajectoryImpactCoordinates">—</dd></div>
               <div><dt>Impact speed</dt><dd id="trajectoryImpactSpeed">—</dd></div>
               <div><dt>Down / horizontal (surface-relative)</dt><dd id="trajectoryImpactComponents">—</dd></div>
@@ -953,7 +958,7 @@
             <label class="check"><input id="trajectoryUseCache" type="checkbox"><span></span>Use aerodynamic cache</label>
             <label class="check"><input id="trajectoryDefaultRetrograde" type="checkbox"><span></span>Default to retrograde descent for new vessels</label>
             <div class="trajectory-quality-grid"><label><span>Integration step</span><div class="unit-input"><input id="trajectoryIntegrationStep" value="2" inputmode="decimal"><b>s</b></div></label><label><span>Maximum patches</span><input id="trajectoryMaxPatches" value="4" inputmode="numeric"></label><label><span>Maximum frames per patch</span><input id="trajectoryMaxFrames" value="15" inputmode="numeric"></label></div>
-            <div class="trajectory-quality-actions"><button class="soft-button" id="applyTrajectorySettings">Apply computation settings</button><button class="primary-action" id="updateTrajectoryNow">Recompute now</button></div>
+            <div class="trajectory-quality-actions"><span id="trajectoryEditStatus" role="status">Synced with game</span><button class="soft-button" id="trajectoryDiscard" disabled>Discard changes</button><button class="soft-button" id="applyTrajectorySettings">Apply computation settings</button><button class="primary-action" id="updateTrajectoryNow">Recompute now</button></div>
           <dl class="trajectory-diagnostics"><div><dt>Maximum deceleration</dt><dd id="trajectoryMaximumG">—</dd></div><div><dt>Computation time</dt><dd id="trajectoryComputationTime">—</dd></div><div><dt>Computation errors</dt><dd id="trajectoryErrors">—</dd></div></dl>
           </section>
           </aside>
@@ -1013,7 +1018,7 @@
           <section class="action-bank">
             <header><span class="eyebrow">ACTION GROUPS</span><h2>Action groups</h2></header>
             <div class="action-pad"><button><b>01</b></button><button><b>02</b></button><button class="is-on"><b>03</b></button><button><b>04</b></button><button><b>05</b></button><button><b>06</b></button><button><b>07</b></button><button><b>08</b></button><button><b>09</b></button><button><b>10</b></button></div>
-            <div class="axis-preview"><header><div><span class="eyebrow">CONTINUOUS CONTROL</span><h3>Continuous control axes</h3></div><button class="pending-badge" id="releaseControl">Released</button></header><p>Attitude input is added like keyboard input without stopping MechJeb. During ascent, node execution or landing, web throttle is locked and controlled by MechJeb.</p><div class="axis-layout"><div class="joystick" id="controlJoystick"><i id="controlStick"></i><span>PITCH / YAW</span></div><div class="roll-control" id="controlRoll"><i><em id="controlRollKnob"></em></i><span>ROLL <b id="controlRollValue">0%</b></span></div><div class="throttle" id="controlThrottle" aria-disabled="false"><i><em id="controlThrottleFill" style="height:0%"></em></i><span>THROTTLE <b id="controlThrottleValue">0%</b></span></div></div></div>
+            <div class="axis-preview"><header><div><span class="eyebrow">CONTINUOUS CONTROL</span><h3>Continuous control axes</h3></div><div class="control-throttle-readback"><span id="controlThrottleSource">Game throttle</span><span>Actual throttle</span> <b id="controlThrottleActual">—</b></div><button class="pending-badge" id="releaseControl">Released</button></header><p>Attitude input is added like keyboard input without stopping MechJeb. During ascent, node execution or landing, web throttle is locked and controlled by MechJeb.</p><p id="continuousControlNotice" role="status" hidden>Continuous control requires an active vessel and the updated ArmorControl DLL.</p><div class="axis-layout"><div class="joystick" id="controlJoystick"><i id="controlStick"></i><span>PITCH / YAW</span></div><div class="roll-control" id="controlRoll"><i><em id="controlRollKnob"></em></i><span>ROLL <b id="controlRollValue">0%</b></span></div><div class="throttle" id="controlThrottle" aria-disabled="false"><i><em id="controlThrottleFill" style="height:0%"></em></i><span>THROTTLE <b id="controlThrottleValue">0%</b></span></div></div></div>
           </section>
           <section class="stage-panel">
             <div><span class="eyebrow">KSP STAGING</span><h2>Activate next stage</h2><p>The current KSP staging stack determines what happens.</p></div>
@@ -1027,9 +1032,19 @@
       </section>
     </main>
   </div>
+  <dialog class="appearance-dialog" id="appearanceDialog" aria-labelledby="appearanceTitle">
+    <form method="dialog" class="appearance-heading"><h2 id="appearanceTitle">Appearance</h2><button class="icon-button" aria-label="Close appearance settings" value="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form>
+    <fieldset class="palette-options"><legend class="sr-only">Color palette</legend>
+      <label class="palette-option" data-palette="orbital"><input type="radio" name="consolePalette" value="orbital" checked><span class="palette-preview" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Orbital</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></label>
+      <label class="palette-option" data-palette="graphite"><input type="radio" name="consolePalette" value="graphite"><span class="palette-preview" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Graphite</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></label>
+      <label class="palette-option" data-palette="tidal"><input type="radio" name="consolePalette" value="tidal"><span class="palette-preview" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Tidal</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></label>
+      <label class="palette-option" data-palette="daylight"><input type="radio" name="consolePalette" value="daylight"><span class="palette-preview" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>Daylight</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4 10-10"/></svg></label>
+    </fieldset>
+  </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="i18n.js"></script>
   <script src="map.js"></script>
+  <script src="rcs.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -1,6 +1,48 @@
 # Changelog
 
-## 0.1.2 (Unreleased)
+## Unreleased
+
+- Reuse stable part-module metadata while sampling engine, TVC, resource, temperature and flight-menu state at their existing rates. Structure broadcasts share one UTF-8 payload across devices.
+- Update heat colors in place on the vessel diagram and refresh only the visible RCS rows on nozzle-effect updates. Other pages receive fresh crew and telemetry without repainting the hidden vessel inspector.
+- The health endpoint now reports the time spent collecting the part snapshot and the complete regular telemetry cycle.
+
+## 0.1.3 · 2026-11-16
+
+This package includes the changes developed since 0.1.1, including the 0.1.2 development builds.
+
+- Open a sidebar page directly, bookmark it, or refresh it in place. Browser Back and Forward restore the selected page.
+- When kOS is installed, open the read-only kOS terminal to see the active vessel's processor screens. Switch processors to follow printed output, in-place updates and screen clears.
+- On the Vessel page, inspect individual engines, RCS jets, RealFuels ignition and propellant status, stock and KIU TVC controls, and flight-available solar-panel actions.
+- The console adds four palettes, revised touch controls and a planetary ground-track map. Details follow below.
+
+### Frontend
+
+- Added selected-part solar-panel Extend/Retract actions, including Mengzhou's stock `ModuleDeployableSolarPanel`. Actions follow the native flight menu's availability and invoke only the selected module; non-retractable, moving, damaged or stale actions are not forced.
+- Added per-nozzle RCS plumes in the existing vessel view, including simultaneous nozzles on the same part and on separate parts. Physics-step samples feed a separate, up-to-20 Hz visual stream; mesh images keep their low-frequency refresh. Selected RCS modules show actual thrust and firing-nozzle counts. No fixed RCS close-up view is added.
+- Fixed engine clicks lost during part-panel refreshes by retaining unchanged controls and protecting pointer gestures. Engine activation now checks restart/shielding restrictions and verifies that the engine accepted the requested state. Removed the separate activated/idle badge.
+- Added optional RealFuels remaining-ignition and native propellant-status readouts. Unlimited ignition settings are respected, and RF rich-text tags are removed safely.
+- Added live per-engine specific impulse and immediate 0–100% TVC-limit sliders. KIU's `ModuleUnifiedGimbalController` is the authoritative target for shared limit/lock edits; native Gimbals remain separate on non-KIU parts. Focused slider drafts survive telemetry while engine readings remain live. KIU integration is optional and does not modify KIU.dll.
+- Added per-engine actual thrust, engine throttle, operating state and native engine reports. Engine list rows update in place and no longer show an unlabeled temperature percentage in place of engine status; activation-only telemetry from older DLLs is explicitly marked as incomplete.
+- Added low-frequency nozzle-aligned thrust plumes using all `ModuleEngines` subclasses, including RealFuels engines missed by Vessel Viewer 0.8.9's stock-name lookup. Actual output drives plume visibility; activation with zero thrust does not produce a plume.
+- Reworked the console layout across flight, telemetry, vessel, planning, guidance and map pages, with a labeled desktop navigation rail and a keyboard-accessible mobile navigation drawer.
+- Reduced duplicate headings and secondary labels, increased small-text legibility, and unified form controls, telemetry readouts and chart layouts across phone, tablet and wide displays.
+- Added four switchable palettes: Orbital, Graphite, Tidal and Daylight. Appearance is saved per browser; the shared server-language setting is unchanged. SVG charts and recorder series adapt to the palette, while terrain overlays retain legible colors over the basemap.
+- Fixed the flight-page dynamic-pressure indicator to follow the active MechJeb limit instead of a fixed decorative percentage, and made combined flight-envelope limit names independently localizable.
+- Reorganized Flight into a fixed navball/core-flight layout, compact orbital readouts and a current-task shortcut. Full telemetry remains on Flight Panel. SAS, throttle ownership and web-control release remain visible on phones and other pages.
+- Separated target candidates from current-target telemetry, moved autopilot start/abort controls above configuration, moved part search ahead of inspection details, and labeled recorder pause as display-only. Node charts explicitly describe existing nodes, not an unsent planning form.
+- Fixed envelope readback to protect only edited/focused fields. Envelope and Trajectories settings send field-level patches; display switches cannot submit unfinished computation edits. Drafts survive failures and older acknowledgements, with explicit apply/discard and confirmation state.
+- Added per-stream freshness indicators and unavailable-vessel states instead of zero-valued flight data. Cross-vessel late telemetry is rejected; fast-telemetry loss releases continuous web input without automatically resuming it on reconnect.
+- Fixed node-execution status and made abort commands immediate; remove-all-nodes retains its separate confirmation.
+- Live-tested the browser abort action on a lunar-orbit vessel while MechJeb was waiting for a future node: execution stopped, the node time and delta-v were retained, throttle stayed at zero, and manual web throttle became available again. This check did not exercise aborting an active burn.
+- Cleared stale MJ throttle locks and system/action-group states when the active vessel disappears or changes. Controls wait for valid vessel telemetry, then re-enable from fresh state instead of presenting the previous vessel's switches.
+- Fixed continuous-control throttle ownership on both sides of the connection. Attitude-only packets and their release/expiry do not modify game throttle; the first packet is retained when binding a vessel. Explicit web throttle commands update KSP's native throttle setting: releasing, timing out or disconnecting retains the last value instead of cutting thrust or reverting to the pre-web value. The throttle gesture stops resending when released, allowing later native or other-device inputs. MJ thrust control remains authoritative and old web values are not replayed by a callback. Updated web controls require both `control.independentThrottle` and `control.persistentThrottle`.
+- Live checks on an engine-free launchpad test capsule verified attitude-only throttle preservation and per-field MJ setting synchronization, but exposed the earlier temporary-throttle implementation's reversion to the native value. The corrected persistent-throttle implementation has separate production-method regression tests modeling native input independently of frame output. After deployment and restart, live checks confirmed retention of 12% after release and 18% after disconnect/expiry. A real browser slider release also allowed a later second-client 20% setting to remain unchanged for 25 seconds (574 frames); the original throttle was explicitly restored. These are engine-free ground checks, not a live validation of active-MJ throttle locking or airborne control. No package or release has been published.
+
+### Connection lifecycle
+
+- Fixed the realtime WebSocket close response being cancelled before transmission. The sender now finishes the close frame before shutdown, with a bounded drain timeout, validated status/reason payloads, and no telemetry after Close.
+- Added close/ping handling to the vessel-image channel, including cleanup when no image updates are available. Images remain latest-only; the channel does not accept game commands. Failed writes unblock the receiver, and server shutdown interrupts idle image connections.
+- Regression checks cover both channels, repeated graceful closes, malformed close payloads, abrupt disconnection, idle shutdown, and command isolation. MJ throttle locking was also verified on an engine-free capsule with ascent enabled and waiting for liftoff: explicit web throttle was ignored and small attitude inputs did not cancel MJ. This does not replace airborne or active-node testing.
 
 ### Planet Map
 
@@ -19,7 +61,7 @@
 - Fixed browser basemap decoding under the existing content-security policy, without relaxing that policy. Download and decode failures now have explicit status and rate-limited retries.
 - Guarded map sampling outside flight scenes and kept vessel identifiers consistent with existing telemetry channels.
 - Server startup logs now report the actual assembly version instead of a hardcoded older version.
-- Live checks confirmed corrected Earth basemap alignment, the native Drone Ship waypoint, browser decoding, independent device windows at approximately 1 Hz, body-fixed orbit projection, and atmospheric-path delivery. Safe no-vessel handling was checked during startup, at the space center, and in the editor. The loaded performance-optimized DLL was also checked on Earth and the Moon; detailed native atmospheric-impact matching remains pending. This is not a packaged release.
+- Live checks confirmed corrected Earth basemap alignment, the native Drone Ship waypoint, browser decoding, independent device windows at approximately 1 Hz, body-fixed orbit projection, and atmospheric-path delivery. Safe no-vessel handling was checked during startup, at the space center, and in the editor. The loaded performance-optimized DLL was also checked on Earth and the Moon; detailed native atmospheric-impact matching remains pending.
 - On the tested machine, two warm Earth launchpad intervals totaling 31 captures averaged approximately 0.155 ms per map capture with one distinct window, compared with the earlier approximately 29 ms ground baseline. Two Moon ground intervals totaling 31 captures averaged approximately 0.056 ms; a Moon orbit interval with two distinct windows averaged approximately 6.91 ms. These are scene-specific map capture timings, not whole-game frame times. Basemap preparation remains a one-time cost: the latest Earth extraction/readback took approximately 74.1 ms on the game thread and PNG encoding approximately 295.9 ms in the background; Moon timings were approximately 13.0 ms and 275.4 ms respectively. Warm intervals exclude texture preparation and context transitions.
 - An observed Saturn interval with two distinct map windows and the orbital target averaged approximately 1.59 ms over 10 warm captures. First Saturn basemap preparation took approximately 572.1 ms on the game thread, with approximately 408.7 ms of background PNG encoding; this one-time cost is separate from steady target updates and can cause a first-load hitch.
 - An observed lunar surface interval with a landed target and two distinct windows averaged approximately 0.124 ms over 10 warm captures; the target remained a static square marker with no predicted track in either window.

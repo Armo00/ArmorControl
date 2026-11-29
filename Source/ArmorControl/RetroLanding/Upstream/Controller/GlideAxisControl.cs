@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 namespace LandingPoc
 {
@@ -11,25 +11,22 @@ namespace LandingPoc
         // Keep a little margin below the theoretical stop rate so the axis
         // does not arrive exactly at the limit and overshoot.
         private const double BrakingMargin = 0.85;
-        // Time constant of the rate schedule. The previous 1.15 s was the
-        // tighter bound for most of the approach: it made the first correction
-        // slow and dropped the request below the measured rotation long before
-        // braking was required.
+        // Time constant of the rate schedule.
         private const double AngleResponseSeconds = 0.55;
-        // The rate loop needs about this long to reach a new demand (filter
-        // plus loop response). The schedule subtracts the angle covered during
-        // that time, which is what keeps the shorter time constant from
-        // overshooting.
-        private const double ScheduleLagSeconds = 0.45;
         // A rising demand is a request to start turning: follow it at once.
         private const double RiseSeconds = 0.06;
         // A falling demand is a request to wind a turn down: keep the old
         // time constant so the brake itself stays smooth.
         private const double FallSeconds = 0.16;
+        // Upper bound on the rate added while a position error refuses to
+        // close. It covers a bank reference that turns with the ground track,
+        // which the plain rate schedule cannot see.
+        private const double PositionBoostLimit = 0.35;
 
         private double command, integral;
         private double previousError;
         private bool hasPreviousError;
+        private double positionIntegral;
 
         internal double TargetRate { get; private set; }
         internal double UnsmoothedTargetRate { get; private set; }
@@ -44,8 +41,14 @@ namespace LandingPoc
         // input on this axis and `authorityTrust` is how much the learning is
         // trusted (0..1). Both come from GlideRateResponse; pass 0 to keep the
         // nominal authority.
+        //
+        // `scheduleLagSeconds` is the rate-loop lag subtracted from the angle
+        // that is still available. `positionGain` adds a bounded slow term
+        // while the position error persists; pitch and yaw pass 0 because the
+        // lag term already covers their fixed aim.
         internal double Update(double error, double rate, double applied, double positive, double negative,
-            double step, double maxRate, double budget, bool reset, double measuredAuthority, double authorityTrust)
+            double step, double maxRate, double budget, bool reset, double measuredAuthority, double authorityTrust,
+            double scheduleLagSeconds, double positionGain)
         {
             if (reset)
             {
@@ -60,15 +63,27 @@ namespace LandingPoc
             double brake = EffectiveBrake(nominalBrake, measuredAuthority, authorityTrust);
             BrakingAuthority = brake;
 
-            // Damped rate schedule, capped by the rate from which the axis can
-            // still stop inside the angle that is left. The earlier law used
-            // only `remaining / 1.15 s`, which made the first correction slow
-            // and dropped the request below the measured rotation long before
-            // braking was actually required.
+            // Rate schedule, capped by the rate from which the axis can still
+            // stop inside the angle that is left.
             double lagAngle = Math.Abs(rate) * ActuationLagSeconds;
             double room = Math.Max(0, remaining - lagAngle);
-            double scheduleRoom = Math.Max(0, remaining - Math.Abs(rate) * ScheduleLagSeconds);
+            double scheduleRoom = Math.Max(0, remaining - Math.Abs(rate) * scheduleLagSeconds);
             double schedule = scheduleRoom / AngleResponseSeconds;
+            if (positionGain > 0)
+            {
+                // A bank reference that keeps moving at the same rate as the
+                // hull leaves the rate error at zero while the angle error
+                // stays put. Accumulating the angle error adds the missing
+                // rate. Only accumulate while the error is not actually
+                // closing: with the term always on it traded a small error near
+                // the ground for a steady offset higher up (6-20 km got worse
+                // on the 2026-11-28 22:34 flight).
+                bool closing = hasPreviousError &&
+                    Math.Abs(error) < Math.Abs(previousError) - 0.02 * AttitudeGuidance.Degree;
+                if (remaining > 0 && !closing) positionIntegral = Clamp(positionIntegral + error * step, 1.0);
+                else positionIntegral *= Math.Exp(-step / 0.5);
+                schedule += Clamp(positionIntegral * positionGain, PositionBoostLimit);
+            }
             double stopRate = Math.Sqrt(2 * BrakingMargin * Math.Max(0, brake) * room);
             double desired = Math.Sign(error) * Math.Min(maxRate, Math.Min(schedule, stopRate));
             UnsmoothedTargetRate = desired;

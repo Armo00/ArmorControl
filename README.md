@@ -2,7 +2,7 @@
 
 A touch-friendly remote flight console for Kerbal Space Program.
 
-KSP 1.12.5 · Development version 0.1.2 (unreleased) · Early beta · CC BY-NC-SA
+KSP 1.12.5 · Packaged version 0.1.3 · Development version 0.1.4-dev · Early beta · CC BY-NC-SA
 
 English | [简体中文](README.zh-CN.md)
 
@@ -183,7 +183,7 @@ Includes orbit previews, a node queue, execution and abort controls, and MechJeb
 </details>
 
 <details>
-<summary>Map — planetary basemap and ground track (unreleased)</summary>
+<summary>Map — planetary basemap and ground track</summary>
 
 A north-up global map of the active vessel's current body, using available in-game color textures rather than an external Earth-only basemap. Supports touch panning and pinch zoom, a distance scale, orbit readouts, and independent time windows on each device.
 
@@ -202,10 +202,12 @@ Vacuum sections use the actual orbit and body rotation. Atmospheric sections req
 
 - **Ascent Guidance:** supported ascent profiles, orbit targets, launch timing options, guidance constraints, and live ascent and orbital readouts.
 - **MJ Landing:** MechJeb landing targets, guidance settings, predictions and autopilot controls.
-- **Retro Landing:** embedded braking and landing along the current track, with live settings and an engine aft view. The controller and view use non-solid engines. [Upstream updates and migration](Source/ArmorControl/RetroLanding/UPSTREAM.md)
+- **Retro Landing:** on-track suborbital recovery using the embedded Retro Landing controller. The page shows the ignition estimate, descent state and actual engine thrust. It also provides live tuning and defaults.
 - **Smart A.S.S.:** attitude modes and editable offsets, with increment/decrement buttons and selectable angular steps.
 - **Rendezvous Autopilot:** supported rendezvous settings and execution controls.
 - **Docking Autopilot:** docking controls, axis selection, forced roll, and safe-distance and starting-distance overrides.
+
+After MechJeb separates the stages, switch to the first stage and press **Land along current track** under **Retro Landing**. ArmorControl takes flight control and releases it when the controller stops. See the [Retro Landing integration notes](Source/ArmorControl/RetroLanding/UPSTREAM.md) for upgrading from the standalone plugin and updating the embedded controller.
 
 ![Autopilot](Screenshot/Autopilot.png)
 
@@ -232,6 +234,8 @@ During MechJeb ascent, node execution, or automatic landing, manual web throttle
 Please [report bugs on GitHub](https://github.com/Armo00/ArmorControl/issues) with KSP/mod versions, reproduction steps, expected and actual behavior, browser/device information, and relevant logs or screenshots. Remove tokens and private information before sharing logs.
 
 ## Configuration and development
+
+The optional [KSP control service](RemoteService/README.md) provides an authenticated API for KSP lifecycle, in-game component commands, and telemetry recording and downloads. Retro Landing maintenance and previous flight findings are in the [maintenance notes](docs/landing/MAINTENANCE.zh-CN.md) and [Agent Board](BOARD.md).
 
 Server settings are in `GameData/ArmorControl/settings.cfg`; see [`settings.example.cfg`](settings.example.cfg) for defaults. Stop KSP before editing manually. Defaults include port `8765`, binding to `0.0.0.0`, automatic startup, and no access token. Configured telemetry rates are sampling targets, not guaranteed frame rates.
 

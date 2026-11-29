@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net461</TargetFramework>
+    <AssemblyName>KSPComponentControl</AssemblyName>
+    <LangVersion>7.3</LangVersion>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <OutputPath>$(KspRoot)/BuildArtifacts/ArmorControl/RemoteComponent/bin/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Assembly-CSharp;UnityEngine;UnityEngine.CoreModule;UnityEngine.PhysicsModule;UnityEngine.JSONSerializeModule">
+      <HintPath>$(KspRoot)/KSP_x64_Data/Managed/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="ValidateKspRoot" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(KspRoot)/KSP_x64_Data/Managed/Assembly-CSharp.dll')"
+           Text="Pass -p:KspRoot=... or set KSP_ROOT to the KSP installation directory." />
+  </Target>
+</Project>

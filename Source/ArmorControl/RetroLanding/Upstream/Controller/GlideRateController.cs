@@ -14,6 +14,8 @@ namespace LandingPoc
         internal long PitchCrossings => pitch.Crossings;
         internal double RollRequest { get; private set; }
         internal double RollBudget { get; private set; }
+        internal double RollPositionRate => roll.TargetRate;
+        internal long RollCrossings => roll.Crossings;
         internal GlideRateResponse Response => response;
 
         internal AttitudeVector Update(AttitudeVector error, AttitudeVector rate, AttitudeVector applied,
@@ -32,9 +34,11 @@ namespace LandingPoc
             double yawResponse = GlideRateResponse.Component(response.EstimatedStrength, 2);
             double rollResponse = GlideRateResponse.Component(response.EstimatedStrength, 1);
             double fallbackPitch = pitch.Update(error.X, rate.X, applied.X, positive.X, negative.X,
-                step, AttitudeGuidance.CoastMaxRate, 1, reset || manualPitch, pitchResponse, pitchTrust);
+                step, AttitudeGuidance.CoastMaxRate, 1, reset || manualPitch, pitchResponse, pitchTrust,
+                AttitudeGuidance.GlideScheduleLagSeconds, 0);
             double fallbackYaw = yaw.Update(error.Z, rate.Z, applied.Z, positive.Z, negative.Z,
-                step, AttitudeGuidance.CoastMaxRate, 1, reset || manualYaw, yawResponse, yawTrust);
+                step, AttitudeGuidance.CoastMaxRate, 1, reset || manualYaw, yawResponse, yawTrust,
+                AttitudeGuidance.GlideScheduleLagSeconds, 0);
             var proposal = new AttitudeVector(fallbackPitch, applied.Y, fallbackYaw);
             double pitchInput = response.Input(0, pitch.TargetRate, rate.X, applied.X, fallbackPitch,
                 positive.X, negative.X, proposal, step, 1);
@@ -44,8 +48,8 @@ namespace LandingPoc
             // Roll consumes only the authority left after following the target nose direction.
             RollBudget = Math.Max(0, 1 - Controller.Norm(pitchInput, yawInput));
             double fallbackRoll = roll.Update(error.Y, rate.Y, applied.Y, positive.Y, negative.Y,
-                step, AttitudeGuidance.ReferenceRollRate, RollBudget, reset || manualRoll,
-                rollResponse, rollTrust);
+                step, AttitudeGuidance.GlideRollRate, RollBudget, reset || manualRoll,
+                rollResponse, rollTrust, AttitudeGuidance.RollScheduleLagSeconds, AttitudeGuidance.RollPositionGain);
             RollRequest = response.Input(1, roll.TargetRate, rate.Y, applied.Y, fallbackRoll,
                 positive.Y, negative.Y, new AttitudeVector(pitchInput, applied.Y, yawInput), step, RollBudget);
             return new AttitudeVector(pitchInput, RollRequest, yawInput);

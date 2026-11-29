@@ -4,12 +4,25 @@
 
 ## 连接
 
+### RCS 喷流扩展
+
+- `/ws/vessel?effects=1` 在每个 JPEG 前连续发送一条 `vessel.image` JSON，含 `vesselId`、`revision`；元数据与 JPEG 在同一发送任务中成对写出，不会被其他应用帧插入。图像与效果各自只保留最新待发数据。
+- `vessel.effects`（`version:1`）含 `sequence`、`vesselId`、`imageRevision` 和 `rcs[]`。效果采样仅在有载具图像订阅时运行，按物理步读取，最多约 20 Hz 发布，不等于 20 Hz 重绘载具网格。
+- 每个 RCS 模块由 `partId + moduleIndex` 标识；字段 `enabled` 为当前可工作状态，`nozzleCount` 为当前有效喷口数，`activeNozzles`、`thrust` 分别为最新采样中的工作喷口数与标量推力之和（kN，非合力）。
+- `nozzles[]` 仅发送有推力或本次发布窗口内点火过的喷口：`index` 为 `thrusterTransforms` 索引，`thrust` 为当前推力，`visualThrust` 为窗口峰值，仅用于避免短脉冲漏显示，不能代替实际推力读数。`strength` 为相对额定喷口推力的显示比例。
+- `projected` 表示投影有效；`x/y` 是相应 JPEG 内的归一化坐标（左上原点），`dx/dy` 是该喷口排气单位轴的二维投影（右、下为正）。默认使用 RCS 的 `up` 轴，`useZaxis` 模块使用 `forward`。接近端视时画光点，不凭空选择方向。
+- 前端只有在载具身份与已解码图像 revision 均匹配时叠加喷流；断线、页面隐藏或超过 350 ms 未更新时清除。图层随现有载具平移、缩放、旋转，不新增自动局部放大。
+- `vessel.structure.parts[].engines[].realFuels` 为可选对象：`ignitionsRemaining` 是 RF 持久化计数（整数或 null），`ignitionsUnlimited` 是包含 RF 全局设置/无限燃料条件后的限制状态（bool 或 null），`propellantStatus` 是去除 Unity 富文本标签后的原始 RF 报告。非 RF 引擎不发送此对象。
+
+### 通用连接
+
 - 网页与健康检查：`http://<ksp-host>:8765/`、`GET /health`。
 - 实时通道：`ws://<ksp-host>:8765/ws/realtime`。
-- 载具图像通道：`ws://<ksp-host>:8765/ws/vessel`，只发送二进制 JPEG 帧；仅在载具页可见时连接。
+- 载具图像通道：`ws://<ksp-host>:8765/ws/vessel` 默认只发送二进制 JPEG 帧；仅在载具页可见时连接。新版网页使用 `?effects=1` 选择加入逐喷口 RCS 数据（有 token 时使用 `&effects=1`），旧客户端保持 JPEG-only 行为。
 - 当前默认关闭共享令牌，设备可直接打开 `http://<ksp-host>:8765/`。如以后在 `settings.cfg` 配置 `accessToken`，首次访问可使用 `http://<ksp-host>:8765/#token=<accessToken>`；网页会将令牌保存在该浏览器本地，并附加到受保护的 API 与 WebSocket 请求。
 - 首版消息为 UTF-8 JSON。协议稳定后，快速遥测可增加二进制编码，但 JSON 字段语义保持不变。
 - 服务端允许多个客户端。每个客户端有独立发送循环和最新遥测槽，慢客户端不会阻塞其他客户端。
+- 两个 WebSocket 通道均处理 Ping/Pong 与 Close。有效的客户端关闭码和原因原样回应（空载荷也保持为空）；关闭回应由该连接唯一发送任务写出，之后不再发送应用帧，最多等待 1 秒后强制结束阻塞连接。载具图像通道不接收 JSON 控制命令，图像仍只保留最新帧。
 
 所有服务端消息包含 `type` 与 `protocol`。未知的可选字段必须被忽略；不支持的主版本必须拒绝并显示升级提示。
 
@@ -32,6 +45,12 @@
 `clientId` 只用于命令追踪和诊断，不表示角色或控制权。
 
 `mapVersion: 1` 表示支持下述地图订阅；没有该字段的旧服务端不支持地图页。它是可选能力，不改变主协议版本。
+
+### `kos.terminal`
+
+服务端检测到 kOS 终端接口后，才会在 `hello` 中发送 `kosTerminalVersion: 1`。客户端打开终端页时向 `/ws/realtime` 发送 `{"type":"kos.subscribe","active":true}`，离开时发送 `active:false`。订阅只影响当前连接。
+
+有订阅者时，服务端每 250 ms 采集当前载具各处理器的可见字符屏。新订阅收到完整快照，之后只推送发生变化的画面。每个 `processors[]` 条目包含 `id`、`name`、`core`、`mode` 和 `screen`。屏幕文本用换行分隔，保留字符列位置。处理器关机、缺电或尚未初始化时，`screen` 为 `null`。载具没有处理器时列表为空，没有活动载具时 `vesselId` 为 `null`。
 
 ### `telemetry.map`
 
@@ -175,12 +194,13 @@
 - `game.quicksave.load`：通过 KSP 1.12.5 原生 QuickSaveLoad 管线直接加载 `quicksave.sfs`。活动存档含 quicksave 时优先使用；主菜单、启动加载阶段或当前目录缺少 quicksave 时选择最近写入的有效 quicksave。网页要求单击后将确认滑块拖到最右端，文件不存在或 KSP 加载器未就绪时返回失败。
 - `vessel.part.engine.setActive`、`vessel.part.engine.setThrustLimit`：用 `partId` + `moduleIndex` 唯一定位一个 `ModuleEngines`；分别显式设置点火状态和 0–100% 推力限制。RCS 不进入引擎数组。
 - `vessel.part.gimbal.set`、`vessel.part.rcs.set`、`vessel.part.light.set`、`vessel.part.gear.set`、`vessel.part.cargo.set`：显式设置单个模块状态。起落架兼容原版 WheelDeployment 和当前安装的 KSPWheel，货舱只识别真正的货舱部署动画。
+- `vessel.part.gimbal.setLimit`：`partId`、`moduleIndex`、`percent`（0–100），拖动即设置 TVC 限制；不改变锁定状态。`vessel.part.gimbal.set` 的 `enabled` 独立控制锁定/解锁。同零件存在 KIU `ModuleUnifiedGimbalController` 时，两种命令均使用该统一控制器的 `gimbalLimiter` / `gimbalLocked` 和 `ApplyControllerState()`，旧客户端指向下属 Gimbal 的请求也路由至该控制器，避免与 KIU 设置冲突。
 - `vessel.partGroup.set`：参数 `kind` 为 `engine`、`rcs`、`light`、`gear` 或 `cargo`，参数 `enabled` 为目标状态；整个载具的批量变更作为一条 FIFO 主线程命令执行。
 - `vessel.crew.eva`：用 `crewName` + `partId` 定位当前载具成员，并通过 KSP `FlightEVA` 从所在舱段执行 EVA。网页仅此操作及分级/quicksave 使用单击后滑动到底的确认轨；自动发射页底部的手动分级与控制页调用同一个 `vessel.stage` 命令。
 - `vessel.view.mode`：参数 `mode` 为 `state`、`stage`、`heat` 或 `resource`，触发一次低频网格重绘。
 - `vessel.view.rotate`、`vessel.view.fit`：切换正交观察平面或重新适配画布，并触发一次网格重绘。
-- `vessel.control.set`：`pitch`、`yaw`、`roll` 限幅到 `[-1,1]`，并像 KSP 键盘轴一样叠加到当前 FlyByWire 状态，不会主动停止 MechJeb；`throttle` 限幅到 `[0,1]`，`holdMilliseconds` 限制到 100–1000 ms。网页每 100 ms 续期，默认有效期 350 ms。当 MechJeb 自动发射、节点执行器或自动着陆处于启用状态时，服务端忽略网页油门并保留 MJ 的推力输出；网页也根据 `telemetry.automation` 锁定油门槽。
-- `vessel.control.release`：立即解除 ArmorControl 的 FlyByWire 回调并清空其连续输入；若上述 MJ 燃烧自动驾驶正在运行，不覆盖 MJ 的油门或姿态状态。
+- `vessel.control.set`：`pitch`、`yaw`、`roll` 限幅到 `[-1,1]`，像 KSP 键盘轴一样叠加到当前 FlyByWire 状态，不会主动停止 MechJeb；姿态续期每 100 ms 一次，`holdMilliseconds` 限制到 100–1000 ms，默认 350 ms。`throttle` 限幅到 `[0,1]`，是持久设定值而不是带超时的瞬时轴：主线程接受命令时写入 KSP 原生 `FlightInputHandler.state.mainThrottle` 和当前载具控制状态，不在 FlyByWire 中缓存并重复覆盖。`throttleEnabled=true` 才提交油门；姿态输入传 `false` 并省略 `throttle`，旧客户端省略该布尔字段仍视为明确提交油门。网页油门松手/取消触控后停止续发；后续游戏原生输入和其他设备的明确油门命令正常生效。新版网页要求 `hello.capabilities` 同时包含 `control.independentThrottle` 和 `control.persistentThrottle`，避免误连仍采用临时覆盖语义的 DLL。
+- `vessel.control.release`：立即解除 ArmorControl 的 FlyByWire 回调并清空姿态输入，**不写入油门**。释放、超时、断连、隐藏页面都保留最后有效油门，不归零、不恢复接管前的旧值。例如原生 60% → 网页 18% → 释放后仍为 18%；需要关油门时明确发送 `throttleEnabled=true, throttle=0`。当 MechJeb 自动发射、节点执行器或自动着陆启用时，网页油门锁定，服务端忽略油门写入，姿态仍可叠加；不存在 MJ 停止后重新应用旧网页油门的回调缓存。
 - `mechjeb.recorder.clear`（兼容别名 `mechjeb.recorder.mark`）：调用 MechJeb Flight Recorder 的 `Mark()`，清除 DLL 与网页的旧历史，并把当前时刻作为新的 T+0。
 - `mechjeb.smartass.set`：`target` 使用 MechJeb Smart A.S.S. 枚举名；可带 `pitchOffset`、`yawOffset`、`rollOffset` 和 `autoDisable`。只有 Surface/Surface Velocity 模式接受 Pitch/Yaw 偏移，其余模式只写入 Roll 偏移。`mechjeb.smartass.off` 解除接管。
 - `mechjeb.ascent.start`：直接配置并启用本地 MechJeb 2.14.3 的 Ascent Autopilot；除目标高度、倾角、LAN、油门/转向/分级/部署、迎角/动压、滚转与圆化选项外，还按 `ascentPath`（`GRAVITYTURN`、`PVG` 或 `CLASSIC`）写入该制导器的专属路径参数。`launchMode` 支持 `IMMEDIATE`、`COUNTDOWN`、`TARGET_PLANE`、`TARGET_LAN` 与 `RENDEZVOUS`；后三项均要求目标与载具绕同一天体运行。`TARGET_PLANE` 调用 MJ 的最早目标轨道面窗口并解析顺/逆行倾角，`TARGET_LAN` 精确调用目标 LAN 窗口且仅用于 PVG，`RENDEZVOUS` 调用交会相位窗口且仅用于非 PVG；旧客户端的 `TARGET_ORBIT` 作为 `TARGET_PLANE` 兼容别名继续接受。PVG 下 `orbitAltitudeKm` 明确表示 PE，`pvgDesiredApoapsisKm` 表示 AP，且服务端拒绝 AP 低于 PE；`pvgDesiredAttachAltitudeKm` 对应燃尽/轨道插入高度。`mechjeb.ascent.stop` 取消倒计时、清除全部 MJ 发射模式标志并解除上升制导。
@@ -190,22 +210,38 @@
 - `target.set`：参数来自 `targetCatalog` 的 `kind`、`bodyName`、`vesselId`、`partId`，通过 KSP Target Controller 设置天体、载具或对接口目标；`target.clear` 清除目标。
 - `mechjeb.rendezvous.start`：参数 `desiredDistance`、`maxPhasingOrbits`、`maxClosingSpeed`，要求有效轨道目标；`mechjeb.rendezvous.stop` 解除自动交汇。
 - `mechjeb.landing.configure`：即时写入 MJ 2.14.3 的接地速度、着陆架/降落伞部署及最低级数、RCS 微调，以及着陆预测、气动刹车节点、世界/相机轨迹显示设置。`mechjeb.landing.setTarget` 的参数为 `latitude`、`longitude`，通过 MechJeb Target Controller 的位置目标 API 设置。`mechjeb.landing.target`、`mechjeb.landing.untargeted` 接受同一组设置并启动对应自动驾驶；`mechjeb.landing.stop` 解除接管。
+- `telemetry.automation.recoveryEngines` 每秒采集当前已进入物理模拟、且带有 kOS 处理器的载具。每行使用 `partId` 和 `moduleIndex` 标识发动机。无处理器时省略该字段，有处理器但无发动机时发送空数组。`candidate` 表示通过模块状态、空中点火次数和可用推进剂供应筛查。RF 的推进剂状态按模块原文提供。
+- 每行的 `thrustKn` 读取 KSP 发动机模块当前的实际推力，单位为 kN。零表示当前无推力，未知值为 null。
 - `recovery.retro.start` 让内置 Retro Landing 接管当前活动载具，`recovery.retro.stop` 结束接管。旧版 `recovery.suborbital.start` 和 `recovery.suborbital.stop` 也调用同一控制器。
 - `recovery.retro.targeted.start` 锁定当前天体上的导航航点并启动定点模式，使用同一个停止命令。可用性由 `retroLanding.canStartTargeted` 返回，接管后 `retroLanding.targeted` 提供航点、阶段、计划 AOA、滚转角、剩余 Boostback 速度增量和回退原因。
 - `recovery.retro.vessel.start` 使用同一天体上的当前已着陆 KSP 目标载具。可带上面板显示的 `expectedTargetVesselId`，以便在目标切换时拒绝启动。配置项 `vesselTargetEastOffset` 和 `vesselTargetNorthOffset` 单位为米，正值分别朝东和朝北。接管时将偏移后的地面坐标锁定为目标。
 - `recovery.retro.configure` 接受 `field` 与字符串形式的 `value`。`boostbackMaxG`、`entryMaxG`、`maxG` 分别为返航、再入、着陆的推力过载上限。`boostbackStartAoa` 以度表示初始点火夹角，`boostbackFineKm` 以 km 表示返航末段微调距离。其余字段为 `finalSeconds`、`roll`、`coastPitch`、`coastPitchMin`、`coastPitchMax`、`maxIgnitionKm`、`entryAltitudeKm`、`entrySpeed`、`optimizeFuel`、`optimizeRecoveryTrajectory` 及目标偏移。联合轨迹求解默认关闭。`recovery.retro.defaults.save` 保存当前值为默认值，`recovery.retro.defaults.reset` 恢复已保存的默认值。
-- `telemetry.automation.retroLanding` 返回可用状态、当前参数、制导读数及箭底视图。`flight` 中净空用米，速度用米每秒，点火倒计时用秒，攻角用度。`engineBay.engines[]` 按 `partId` 和 `moduleIndex` 区分模块。每个喷口坐标为相对载具控制点投影的 `[x,z]`，单位为米。`commanded` 表示控制器选择的发动机，`producing` 依据实际推力判断。推力单位为 kN。
-- 固体发动机在纳入制导目录前过滤。反推着陆的箭底视图、推力汇总仅包含非固体发动机。
+- `telemetry.automation.retroLanding` 返回可用状态、当前参数、制导读数及箭底视图。`flight` 中净空用米，速度用米每秒，点火倒计时用秒，攻角用度。`engineBay.engines[]` 按 `partId` 和 `moduleIndex` 区分模块，省略已确认无法再点火且已停止工作的发动机。喷口和实时重心 `engineBay.massCenter` 均为相对载具控制点投影的 `[x,z]`，单位为米。`commanded` 表示控制器选择的发动机，`producing` 依据实际推力判断。推力单位为 kN。
+- 固体发动机在纳入制导目录前过滤。反推着陆的箭底视图、推力汇总和 `recoveryEngines` 明细仅包含非固体发动机。
+- `fixedBurn` 表示其余点火与供油筛查已通过，但 KSP 模块同时设置了固定油门和禁止关机。清单内的零件 TVC 限幅来自同一载具最新的 `vessel.structure.parts[].tvcControls`。百分比表示游戏控制器的限幅设置。点击发动机名称会打开载具页，定位该零件及对应模块。
+- RF 压送式发动机报告供压不足时，清单状态为 `lowFeedPressure`。供压读数尚未初始化时为 `unavailable`。推进剂稳定性沿用 RF 单独报告的状态。
+- `kosRecoveryTargetKind`、`kosRecoveryLatitude` 和 `kosRecoveryLongitude` 表示正在运行的 ChrisGNC 回收程序当前采用的位置。`kosRecoveryTargetSource` 为 `program` 时，坐标直接取自该处理器中已解析的 kOS 地理坐标，网页显示六位小数。仅在无法读取原生目标时回读活动终端的回收页，来源为 `terminal`，显示其原有的四位小数。程序退回解释器、运行其他已识别的脚本、或多个处理器同时给出目标时，不选择其中一个作为当前目标。
+- `kosRecoveryReferenceLatitude` 和 `kosRecoveryReferenceLongitude` 表示用来计算偏移的任务目标。`kosRecoveryReferenceSource` 为 `configuration` 时，使用该回收程序任务配置中的原始指定坐标。`program` 或 `terminal` 表示首次读到的固定坐标或航点，或者移动目标本次的有效位置。程序随后改降时，已确定的固定参考点会保留。仅有自动自然落点时没有指定参考点。
+- `kosRecoveryMiss` 是从参考点到同一天体上 Trajectories 预计落点的地表距离（米）。`kosRecoveryBearing` 是从参考点朝预计落点的方位，真北为 0°，正东为 90°。同一程序继续运行时，终端清屏不影响已记录的固定参考点。坐标缺失的移动目标、没有有效预计落点或参考点属于另一天体时，偏移和方位为 null。MJ 自己的目标和预测使用单独的 `landingPredictionTargetDistance` 和 `landingPredictionTargetBearing`。
+- 装有 kOS 的载具没有 ChrisGNC 指定参考点时，网页可显示 Trajectories 在当前天体的目标。`trajectory.targetOnVesselBody` 表示此目标属于当前载具所在的天体。载具在空中且预测触地时间在未来时，网页读取同一预测的 `impactTargetDistance` 和 `targetImpactBearing`，分别显示距离及从目标朝预计落点的方位。
+- `recoverySurfaceState` 读取 KSP 载具状态，可为 `Prelaunch`、`Airborne`、`Landed` 或 `Splashed`。
+- 在 MJ 发射制导自动分离后，切换到装有 kOS 的一级，再发送 `recovery.suborbital.start`。ArmorControl 会关闭该载具上正在运行的 MJ 飞控，取得一级的控制权，并通过 KSP 原版 SAS 和飞行输入控制姿态与油门。启动要求载具已经离地。持续接地或溅落、手动中止（`recovery.suborbital.stop`）、切换载具或退出飞行均释放控制。启动与中止命令使用当前活动载具 ID。
+- `suborbitalPhase` 报告当前阶段，`suborbitalActive` 表示是否仍在接管。`suborbitalAirSource` 标明当前使用 Trajectories 的 FAR 预测、FAR 实际气动力、FAR 载具模型、真空或正在等待气动数据。`suborbitalDrag` 是 FAR 沿气流方向测得的减速度，单位为 m/s²，无有效实测值时返回 null。`suborbitalEngineCount` 和 `suborbitalBankChanges` 分别表示受控组合的发动机数和已用的组合切换次数。各台发动机的实际推力见载具页，`recoveryEngines` 给出点火与 RF 状态。
+- `suborbitalController` 在接管时为 `ArmorControl`，`suborbitalThrottle` 为本次下达给 KSP 的归一化油门指令。释放后两项为 null。原生 MJ 2.14.3 的飞控输入在交接时停用，回收结束后恢复其原先的输入开关；已停止的 MJ 任务需手动重新启动。用户的 MJ 飞行包线配置独立保留。
+- `suborbitalWaitReason` 在回收控制器等候发动机时给出具体原因。客户端应区分油门指令和物理推力，也应保留小于 1% 的非零油门读数。
+- 海上回收按首次软触水验收，记录 KSP 首次进入 `SPLASHED` 前后的速度和该时刻的零件完整性。首次触水时切断回收发动机，接触状态持续后释放飞控。入水后的倾倒可以接受。
 - `mechjeb.docking.configure`：即时写入 MJ 2.14.3 自动对接设置但不启动接管。参数为 `speedLimit`、`overrideSafeDistance`、`safeDistance`、`overrideStartDistance`、`startDistance`、`forceRoll`、`roll`、`drawBoundingBox`；其中 MJ 内部历史字段名 `overrideTargetSize/overridenTargetSize` 实际对应原生面板的 Override Start Distance。`mechjeb.docking.start` 接受相同参数并启动自动对接；旧客户端的 `overrideTargetSize/targetSize` 参数继续作为起始距离兼容别名；`mechjeb.docking.stop` 解除接管。
 - `mechjeb.maneuver.create`：参数 `operation` 与该 Operation 的字段；`timeReference` 直接使用 MechJeb `TimeReference` 名称，`X_FROM_NOW` 可带 `leadTime`。`replaceLast` 在成功求解后替换最后节点，`execute` 将“创建并执行”作为一个 FIFO 原子命令。新建节点以现有最后节点的 `nextPatch` 为规划轨道。
 - `mechjeb.porkchop.solve` 异步生成真实转移代价矩阵；默认时间范围与 MechJeb 2.14.3 `OperationAdvancedTransfer.ComputeTimes` 一致：出发窗口为 1.5 个会合周期，最短飞行时间 3600 秒，最长飞行时间为名义转移时间的 2 倍。服务端从 `MechJebModuleTargetController.Target` 获取目标天体，并把因 FIFO 延迟而落后于当前 UT 的最早出发时刻向前钳制。`mechjeb.porkchop.create` 接受矩阵索引以及同样的 `replaceLast` / `execute` 原子语义。未完成真实解算时网页不生成估算值。
 - `mechjeb.node.executeOne`、`mechjeb.node.executeAll`、`mechjeb.node.abort`、`mechjeb.node.removeAll` 与 `mechjeb.autostage.toggle` 由对应 MechJeb 模块执行。
-- `mechjeb.envelope.set`：一次原子写入飞行包线页的 MechJeb Thrust Controller 设置；数值参数包括 `maxDynamicPressure`、`maxAcceleration`、`maxThrottle`、`minThrottle`、`flameoutSafetyPct` 与 `throttleSmoothingTime`，其余布尔参数与 `telemetry.automation` 的 `envelope*` 字段同名；`autoStage` 写入 MechJeb 全局 Staging Controller。
+- `mechjeb.envelope.set`：验证后写入 MechJeb Thrust Controller 设置；省略字段保留游戏当前值。数值参数为 `maximumDynamicPressureKpa`、`maximumAcceleration`、`maximumThrottlePercent`、`minimumThrottlePercent`、`flameoutSafetyPercent`、`smoothingTime`；布尔参数为 `dynamicPressure`、`acceleration`、`maximumThrottle`、`minimumThrottle`、`preventOverheat`、`terminalVelocity`、`preventFlameout`、`preventUnstableIgnition`、`autoRcsUllage`、`smoothThrottle`、`manageIntakes`、`differentialThrottle`；`autoStage` 写入全局 Staging Controller。网页只提交有修改的字段，其余字段继续回读；成功回执和一致的后续遥测共同确认已保存，失败/超时保留草稿供重试或放弃。
 - `trajectories.settings.set`：写入 Trajectories 的 `DisplayTrajectories`、`DisplayTrajectoriesInFlight`、`AlwaysUpdate`、`DisplayCompleteTrajectory`、`BodyFixedMode`、`AutoUpdateAeroDynamicModel`、`UseCache`、`IntegrationStepSize`、`MaxPatchCount` 与 `MaxFramesPerPatch`，并调用插件自身保存逻辑。
+
+网页显示开关只提交对应布尔参数（以及 `display`/`displayInFlight` 的必要联动），不会携带尚未应用的计算数值草稿。数值参数通过 `integrationStep`、`maxPatches`、`maxFramesPerPatch` 提交；编辑中的字段保留本地值，其余字段跟随权威遥测。
 - `trajectories.profile.set`：写入 Entry、High、Low、Final 四段下降剖面。每段分别传 `mode`（`VELOCITY` 或 `HORIZON`）、`retrograde` 和角度制数值 `angle`；桥接层按 Trajectories API 约定转换为弧度。
 - `trajectories.target.set`：用 `latitude`、`longitude`、`altitude` 设置手动撞击目标；`trajectories.target.clear` 清除目标；`trajectories.update` 请求插件立即重算。
 
-连续控制仍通过全局 FIFO 接收，但每条输入只维持短时有效状态；页面隐藏、连接断开、活动载具变化或续期超时都会清空 ArmorControl 输入并释放回调，避免网络中断后保留油门或姿态输入。
+控制命令仍通过全局 FIFO 接收。姿态输入是短时有效状态，页面隐藏、活动载具变化或续期超时后清空并释放回调；连接断开且没有续期时最迟在有效期结束后释放。油门是保留最后值的设定，停止接管不等于关油门。断连后若需要改变油门，应使用游戏原生控制或另一台设备。
 
 ## 背压与可靠性
 
@@ -221,12 +257,20 @@
 
 `GET /health` 的 `metrics` 返回累计的快速/常规采样数量、采样平均与峰值毫秒，以及快速 JSON 序列化平均与峰值毫秒。它用于 30/60 Hz 帧预算验收，不参与飞行控制。
 
+`structureSamples` 统计实际完成的零件快照采集。`structureCaptureAverageMs` 和 `structureCaptureMaximumMs` 计入零件扫描、成员、资源、动态动作、FAR 和快照发布。`regularCycleAverageMs` 与 `regularCycleMaximumMs` 覆盖完整常规循环，包括基础常规遥测、零件、记录仪、Flight Panel 和自动驾驶。所有时长以毫秒计，累计值包含菜单阶段。
+
 新增可选 `mapMetrics`：`captureSamples`、`captureAverageMs`、`captureMaximumMs` 为有地图订阅时的主线程采集/预测/序列化统计，首次底图处理包含在内；`cachedReadbackMaximumMs`、`cachedEncodeMaximumMs` 为仍在缓存中的底图处理峰值；`activeWindows` 为当前去重后的订阅窗口数。未打开地图时不生成底图或预测，诊断读取不会触发游戏计算。
 
 ## 按需结构与历史 API
 
 - `GET /api/v1/crew`：只返回当前活动载具成员、职业、等级、所在零件/舱段、载具容量，以及逐人的 EVA 可用状态/原因。
 - `GET /api/v1/vessel`：返回当前载具完整零件树、温度、资源和模块名称，并为每个零件返回带稳定模块索引的 `engines` 与 `toggles`。引擎包含点火、重启/关机能力、推力限制和对应 Gimbal；`toggles.kind` 独立区分 `rcs`、`light`、`gear`、`cargo`。协议不设零件数量上限。
+
+每个 `engines[]` 新增 `currentThrust`（kN）、`currentThrottle`（0–1）、`enabled`（模块是否启用）、`operational`、`flameout`、`status` / `statusDetail`（引擎自身的状态报告），以及 `operatingState`：`running` / `idle` / `off` / `flameout` / `disabled` / `unavailable`。`ignited` 仍表示激活状态，不等于正在产生推力。模块启用且实际推力大于 0.000001 kN 时判定正在推进，包含停机后的残余推力；未启用的多模式模块不算运行。旧 DLL 缺少这些字段时，网页不推测实际推力。
+
+引擎数据随零件快照约 5 Hz 更新；列表局部更新，不重建筛选/选中行。正在编辑推力限制时，状态和实际推力读数仍更新。载具图在活动引擎状态下约 1 Hz 重绘；推进开始/结束触发重绘，尾焰与网格使用同一帧投影，按喷口方向和实际推力绘制简化图形，不模拟粒子效果。
+
+`engines[].currentIsp` 单位秒，读取当前引擎 `realIsp`（包括本地 RealFuels/SolverEngines 写入的实时值），不以真空/海平面曲线值代替；0 或缺失时前端显示无读数。每个零件新增 `tvcControls[]`：`moduleIndex`、`kind`（`stock` / `kiuUnified`）、`name`、`limit`（百分比）、`enabled`、`available`、`gimbalCount`。KIU 统一控制器只出现一条，作用于该零件的全部 Gimbal；非 KIU 零件返回每个原版 Gimbal，包含无引擎的 TVC 支架零件。控制器不兼容或禁用时不暴露可写的下属替代控件。旧 DLL 没有 `tvcControls` 时只保留旧开关，不虚构可用的限制条。
 - `GET /api/v1/vessel-image.jpg`：返回最近一次载具投影，主要用于诊断；正式网页使用 `/ws/vessel`，不轮询此端点。
 - `GET /api/v1/planet-map?key=<mapKey>`：获取已缓存的 2048×1024、经纬度对齐的 PNG 颜色底图。需要时携带与其他 API 相同的访问令牌。`key` 只查内存缓存，不解释为文件路径；未就绪/已淘汰返回 404。每个底图加载一次，轨迹变化不重新请求图片。
 - `GET /api/v1/recorder`：返回当前 3000 点记录窗口，只在首次打开或上下文重置后请求。

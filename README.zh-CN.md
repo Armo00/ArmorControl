@@ -2,7 +2,7 @@
 
 通过网页远程监控和控制载具，为触控和桌面操作设计的 KSP 飞行控制台。
 
-KSP 1.12.5 · 开发版本 0.1.2（未发布）· 早期测试 · CC BY-NC-SA
+KSP 1.12.5 · 已打包版本 0.1.3 · 开发版本 0.1.4-dev · 早期测试 · CC BY-NC-SA
 
 [English](README.md) | 简体中文
 
@@ -183,7 +183,7 @@ Armor Control 已独立于 ArmorOverhaul。从旧的集成版本升级时，请�
 </details>
 
 <details>
-<summary>地图：星球底图与地面轨迹（尚未发布）</summary>
+<summary>地图：星球底图与地面轨迹</summary>
 
 以当前天体的游戏内颜色纹理生成北向上的全球平面图，不依赖只适用于地球的外部底图。支持触控平移、双指缩放、比例尺、轨道信息，以及各设备独立选择的时间范围。
 
@@ -201,11 +201,13 @@ Armor Control 已独立于 ArmorOverhaul。从旧的集成版本升级时，请�
 <summary>自动驾驶</summary>
 
 - **自动发射：**上升剖面、目标轨道、发射时机、制导约束，以及实时发射与轨道读数。
-- **MJ 着陆**提供 MechJeb 的着陆目标、设置、预测和控制。
-- **反推着陆**由内置控制器沿现有航迹执行反推和着陆。选发和箭底图仅包含非固体发动机，网页可实时调整参数。[上游更新与迁移](Source/ArmorControl/RetroLanding/UPSTREAM.md)
+- **MJ 着陆**提供 MechJeb 的着陆目标、制导设置、预测信息和自动着陆控制。
+- **反推着陆**使用内置的 Retro Landing 控制器沿现有航迹执行亚轨道回收，显示点火倒计时、下降状态和实际产推的发动机。可实时调整制导设置并保存为默认值。
 - **Smart A.S.S.：**姿态模式及偏移输入，支持增减按钮和可选角度步长。
 - **自动交汇：**已支持的交汇设置及执行控制。
 - **自动对接：**对接控制、对接轴选择、强制滚转，以及安全距离和起始距离覆盖设置。
+
+MJ 自动分离后，切换到一级，在**反推着陆**页点击**沿当前航迹自动着陆**。ArmorControl 会接管飞控，停止后交还控制。旧版独立插件的迁移和上游源码更新步骤见[整合说明](Source/ArmorControl/RetroLanding/UPSTREAM.md)。
 
 ![自动驾驶](Screenshot/Autopilot.png)
 
@@ -232,6 +234,8 @@ MechJeb 自动发射、节点执行或自动着陆期间，网页手动油门锁
 请在 [GitHub Issues](https://github.com/Armo00/ArmorControl/issues) 提供 KSP 与 Mod 版本、复现步骤、预期与实际行为、浏览器和设备信息，以及相关日志或截图。分享日志前请移除令牌和其他隐私信息。
 
 ## 配置与开发
+
+[KSP 控制服务](RemoteService/README.md)提供游戏启停、组件调用、遥测采集和下载的鉴权接口。反推着陆的当前维护方式和历史试飞结论见[维护说明](docs/landing/MAINTENANCE.zh-CN.md)和 [Agent Board](BOARD.md)。
 
 服务设置位于 `GameData/ArmorControl/settings.cfg`，默认值见 [`settings.example.cfg`](settings.example.cfg)。手动修改前请关闭 KSP。默认端口为 `8765`，监听 `0.0.0.0`，自动启动且不设置访问令牌。配置中的遥测频率是采样目标，不是保证能达到的帧率。
 

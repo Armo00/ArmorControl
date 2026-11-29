@@ -23,6 +23,22 @@ namespace KspRetroLanding
         {
             if (now < active.NextFallbackAttempt) return false;
             active.NextFallbackAttempt = now + 0.25;
+            // Retry the targeted FAR plan before degrading. The previous build
+            // degraded on the first miss, which hid why FAR produced nothing.
+            active.DegradeAttempts++;
+            active.DegradeReason = FallbackCause(active);
+            if (active.DegradeAttempts < RequiredDegradeAttempts)
+            {
+                active.NextBoostbackRetry = (float)(now + 2);
+                active.Warning = "FAR plan unavailable (" + active.DegradeAttempts + "/" +
+                    RequiredDegradeAttempts + "): " + active.DegradeReason;
+                return false;
+            }
+            active.DegradeActive = true;
+            active.DegradeOffsetKm = DegradedAimOffsetKm();
+            active.Warning = "FAR plan unavailable after " + RequiredDegradeAttempts + " tries (" +
+                active.DegradeReason + "); ballistic aim shifted " +
+                active.DegradeOffsetKm.ToString("F1", Invariant) + " km short";
             if (!controller.TryFallbackBoostbackBanks(flight, out long main, out long precision, out long landing)) return false;
             active.Fallback = new BoostbackFallback { LandingBank = landing };
             active.Boost = new BoostbackApproach { Engines = main, PrecisionEngines = precision };
@@ -76,6 +92,27 @@ namespace KspRetroLanding
 
             Vector3d impact = active.Body.GetWorldSurfacePosition(lat, lon, active.Height);
             Vector3d target = active.Body.GetWorldSurfacePosition(active.Latitude, active.Longitude, active.Height);
+            // Degraded aiming: aim the ballistic point short of the pad by
+            // |default glide AoA| / 2 km, so the configured glide AoA still
+            // covers the last part of the distance instead of the ballistic
+            // point being forced onto the pad.
+            //
+            // Direction convention: "short" means on the approach side of the
+            // waypoint, i.e. the point 4 km before the waypoint along the line
+            // from the vessel to the waypoint. Flying east to west, that point
+            // is 4 km EAST of the waypoint, so the vehicle has 4 km less to
+            // fly. The direction is taken from the current position toward the
+            // waypoint, not from the velocity: the boostback reverses the
+            // velocity, and a velocity-based direction would flip the aim to
+            // the far side of the pad halfway through the burn.
+            if (active.DegradeActive && FootprintAtmosphere.Finite(active.DegradeOffsetKm))
+            {
+                Vector3d here = active.Body.GetWorldSurfacePosition(vessel.latitude, vessel.longitude, active.Height);
+                Vector3d toTarget = target - here;
+                toTarget -= Vector3d.Dot(toTarget, up) * up;
+                if (toTarget.sqrMagnitude > 1)
+                    target -= toTarget.normalized * (active.DegradeOffsetKm * 1000);
+            }
             Vector3d offset = target - impact;
             // Include the measured thrust that persists after an immediate cutoff.
             Vector3d tail = Vector3d.zero;
@@ -135,8 +172,61 @@ namespace KspRetroLanding
                 ? "coarse_predicted_distance_increasing" : null;
         }
 
-        private static bool HasBoostbackPrediction(BoostbackCorrectionResult correction) =>
-            TargetedLandingGuidance.CanGuideBoostback(correction?.CutNow) ||
+        // Three consecutive misses before giving up on the targeted FAR plan.
+        private const int RequiredDegradeAttempts = 3;
+
+        // Why the targeted plan produced nothing, in the order the pipeline
+        // fails: no FAR sample, no safe plan, no prediction source, then the
+        // sampler's own reason.
+        private static string FallbackCause(TargetedRecovery active)
+        {
+            if (!active.Samples[0].Valid && !active.Samples[1].Valid) return "no_far_samples";
+            if (!active.Samples[0].Valid) return "retro_sample_missing";
+            if (!active.Samples[1].Valid) return "aoa_sample_missing";
+            if (active.AeroInvalid > 0) return "far_invalid";
+            if (active.AeroBudgetDenied > 0) return "far_budget_denied";
+            if (active.AeroVoxelPending > 0) return "far_voxel_pending";
+            if (!HasBoostbackPrediction(active.Correction)) return "no_safe_boostback_plan";
+            if (active.Prediction == BoostbackPrediction.None) return "no_prediction_source";
+            return "far_unavailable";
+        }
+
+        // |default glide AoA| / 2 km, e.g. -8 deg aims the ballistic point 4 km
+        // short of the pad.
+        private double DegradedAimOffsetKm() => Math.Abs(cfg.CoastPitchAoaDegrees) / 2;
+
+        // Cut on the no-lift impact point, which is the one Trajectories shows.
+        // The glide-inclusive forecast was carrying kilometres of glide in its
+        // budget, so the burn kept going until the ballistic point was already
+        // west of the pad and the glide had to fight back east. Stop while the
+        // ballistic point is still |default AoA| / 2 km short instead.
+        private string BallisticCutoff(TargetedRecovery active, Flight flight, Vector3d up, Vector3d velocity)
+        {
+            if (active.Boost == null || active.Body == null) return null;
+            TargetedBasis(up, out Vector3d east, out Vector3d north);
+            if (!BoostbackBallistic.TryImpact(active.Body.Radius, active.Body.gravParameter, RotationRate(active.Body),
+                vessel.latitude, vessel.longitude, flight.SeaLevelAltitude,
+                Vector3d.Dot(velocity, east), Vector3d.Dot(velocity, north), flight.Vz, active.Height,
+                out double lat, out double lon, out _, out _))
+            {
+                active.BallisticShortfall = double.NaN;
+                return null;
+            }
+            Vector3d impact = active.Body.GetWorldSurfacePosition(lat, lon, active.Height);
+            Vector3d target = active.Body.GetWorldSurfacePosition(active.Latitude, active.Longitude, active.Height);
+            Vector3d here = active.Body.GetWorldSurfacePosition(vessel.latitude, vessel.longitude, active.Height);
+            Vector3d toward = target - here;
+            toward -= Vector3d.Dot(toward, up) * up;
+            if (toward.sqrMagnitude < 1) { active.BallisticShortfall = double.NaN; return null; }
+            Vector3d miss = impact - target;
+            miss -= Vector3d.Dot(miss, up) * up;
+            // Positive when the no-lift impact is still short of the pad on the
+            // approach side, negative once it has passed.
+            active.BallisticShortfall = -Vector3d.Dot(miss, toward.normalized);
+            return active.BallisticShortfall <= DegradedAimOffsetKm() * 1000 ? "ballistic_target" : null;
+        }
+
+        private static bool HasBoostbackPrediction(BoostbackCorrectionResult correction) =>            TargetedLandingGuidance.CanGuideBoostback(correction?.CutNow) ||
             TargetedLandingGuidance.CanGuideBoostback(correction?.AfterCorrection);
 
         private static BoostbackPrediction PredictionSource(BoostbackCorrectionResult correction, BoostbackPrediction otherwise)

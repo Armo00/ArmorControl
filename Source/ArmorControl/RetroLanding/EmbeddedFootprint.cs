@@ -36,7 +36,45 @@ namespace KspRetroLanding
         // Consecutive touchdown forecasts for the same aim point, so the CSV
         // can show when two nearly simultaneous forecasts separate.
         private double footprintPredictionEast = double.NaN, footprintPredictionNorth = double.NaN;
+        private double footprintPredictionStamp = double.NaN;
         private double footprintPredictionDelta = double.NaN;
+        private TargetedRecovery footprintPredictionSource;
+        // Correction that actually reached the guidance this cycle, and the
+        // forecast miss with that correction applied. Neither was observable
+        // before: only the planned trim was logged.
+        private double poweredTrimAppliedEast, poweredTrimAppliedNorth;
+        private double poweredCorrectedMiss = double.NaN;
+
+        // The targeted recovery answers through TryTargetedTouchdown, which
+        // returns before the generic footprint runs. Record both so the CSV
+        // separation column is populated whichever path produced the forecast.
+        private void TrackPrediction(RetroTouchdown value, TargetedRecovery source)
+        {
+            if (!ReferenceEquals(source, footprintPredictionSource))
+            {
+                footprintPredictionSource = source;
+                footprintPredictionEast = footprintPredictionNorth = footprintPredictionDelta = double.NaN;
+            }
+            if (!FootprintAtmosphere.Finite(value.MissEast) || !FootprintAtmosphere.Finite(value.MissNorth))
+            {
+                footprintPredictionEast = footprintPredictionNorth = footprintPredictionDelta = double.NaN;
+                return;
+            }
+            // Identify the snapshot, not the coordinates. Two independent forecasts can
+// land on the same point, and that must still record a zero change; only a
+// repeat read of the same snapshot may keep the earlier delta.
+              double stamp = value.Published;
+              if (FootprintAtmosphere.Finite(stamp) && stamp == footprintPredictionStamp) return;
+              footprintPredictionStamp = stamp;
+            if (FootprintAtmosphere.Finite(footprintPredictionEast) && FootprintAtmosphere.Finite(footprintPredictionNorth))
+            {
+                double east = value.MissEast - footprintPredictionEast;
+                double north = value.MissNorth - footprintPredictionNorth;
+                footprintPredictionDelta = Math.Sqrt(east * east + north * north);
+            }
+            footprintPredictionEast = value.MissEast;
+            footprintPredictionNorth = value.MissNorth;
+        }
 
         private void CancelFootprintWork()
         {
@@ -133,6 +171,7 @@ namespace KspRetroLanding
                 footprintTarget = steeringTarget;
                 footprintCorrection = default;
                 footprintNominalMiss = double.NaN;
+                poweredCorrectedMiss = double.NaN; poweredTrimAppliedEast = poweredTrimAppliedNorth = 0;
                 footprintPredictionEast = footprintPredictionNorth = footprintPredictionDelta = double.NaN;
                 nextFootprint = 0;
             }
@@ -161,6 +200,7 @@ namespace KspRetroLanding
                             chosen.X * footprintOrigin.AlongNorth + chosen.Y * footprintOrigin.CrossNorth, 0);
                         footprintCorrectionAt = footprintCapturedAt;
                         footprintNominalMiss = finished.Result.PoweredNominalMiss;
+                        poweredCorrectedMiss = finished.Result.PoweredCorrectedMiss;
                     }
                 }
                 else
@@ -227,19 +267,7 @@ namespace KspRetroLanding
                 // Distance between this forecast and the previous one for the
                 // same aim point. A large value with unchanged commands is the
                 // jump the flight review reported.
-                if (FootprintAtmosphere.Finite(value.MissEast) && FootprintAtmosphere.Finite(value.MissNorth))
-                {
-                    if (FootprintAtmosphere.Finite(footprintPredictionEast) && FootprintAtmosphere.Finite(footprintPredictionNorth))
-                    {
-                        double east = value.MissEast - footprintPredictionEast;
-                        double north = value.MissNorth - footprintPredictionNorth;
-                        footprintPredictionDelta = Math.Sqrt(east * east + north * north);
-                    }
-                    footprintPredictionEast = value.MissEast;
-                    footprintPredictionNorth = value.MissNorth;
-                }
-                else
-                    footprintPredictionEast = footprintPredictionNorth = footprintPredictionDelta = double.NaN;
+                TrackPrediction(value, targeted);
                 footprintResult = value;
             }
             return footprintResult;
@@ -269,6 +297,9 @@ namespace KspRetroLanding
                 AttitudeCoordinates(requested - vertical * up), AttitudeCoordinates(correction), vertical,
                 Math.Min(cfg.MaxG * Settings.G0, max / flight.Mass), flight.SurfaceHorizontalSpeed ?? flight.Vx, remaining));
             Vector3d result = corrected + vertical * up;
+            Vector3d appliedShift = result - requested;
+            poweredTrimAppliedEast = Vector3d.Dot(appliedShift, east) / AttitudeGuidance.Degree;
+            poweredTrimAppliedNorth = Vector3d.Dot(appliedShift, north) / AttitudeGuidance.Degree;
             if (command.Phase == Phase.Main) thrustAcceleration = result.magnitude;
             return result;
         }
@@ -355,6 +386,9 @@ namespace KspRetroLanding
             {
                 Status = estimate.Status, HasPoint = estimate.HasPoint, UsesFar = estimate.UsesFar,
                 Atmospheric = estimate.Atmospheric,
+                // Each readback is a new snapshot; without its own stamp every footprint forecast
+                // would share Published = 0 and be treated as a repeat read.
+                Published = Planetarium.GetUniversalTime(),
                 Eta = estimate.Seconds, EntrySeconds = estimate.EntrySeconds, LandingSeconds = estimate.LandingSeconds
             };
             if (estimate.HasPoint)

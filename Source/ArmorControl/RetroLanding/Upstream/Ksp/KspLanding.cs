@@ -222,7 +222,8 @@ namespace KspRetroLanding
                 if (NativeStop != null) NativeStop();
                 else Disengage();
             }
-            GUILayout.Label(state, panelLabel);
+            GUILayout.Label(targeted != null && targeted.DegradeActive && !string.IsNullOrEmpty(targeted.Warning)
+                ? state + "\n" + targeted.Warning : state, panelLabel);
             settingsScroll = GUILayout.BeginScrollView(new Vector2(0, settingsScroll.y), false, false,
                 GUIStyle.none, GUI.skin.verticalScrollbar, GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
             GUILayout.BeginVertical(GUILayout.Width(panelLayout.ContentWidth), GUILayout.ExpandWidth(false));
@@ -1541,7 +1542,13 @@ namespace KspRetroLanding
             }
             // Keep nose tracking first while leaving some roll demand even
             // when the pointing error is large.
-            double rollWeight = 0.25 + 0.75 * AttitudeGuidance.RollPointingWeight(error.magnitude, 35);
+            // Keep the bank reference under control: roll errors of 30-70 degrees
+            // persisted through the mid atmosphere because pointing always won
+            // the authority split. Raise the floor and give a large roll error
+            // priority of its own.
+            double pointingWeight = AttitudeGuidance.RollPointingWeight(error.magnitude, 35);
+            double rollWeight = 0.5 + 0.5 * pointingWeight;
+            if (Math.Abs(rollError) > 30 * AttitudeGuidance.Degree) rollWeight = Math.Max(rollWeight, 0.85);
             glideRollPositiveTorque = Math.Abs(positive.y);
             glideRollNegativeTorque = Math.Abs(negative.y);
             AttitudeVector inputs = glideRates.Update(new AttitudeVector(error.x, rollError * rollWeight, error.z),
@@ -1759,7 +1766,9 @@ namespace KspRetroLanding
                  ",local_approach_locked,accepted_glide_snapshot_ut,planned_glide_pitch_deg,planned_glide_yaw_deg,local_approach_radius_m" +
                  ",glide_pitch_unsmoothed_target_rate_deg_s,glide_pitch_measured_rate_deg_s,glide_control_updates,accepted_glide_published_ut" +
                  ",glide_pitch_brake_accel_deg_s2,glide_pitch_requested_input,glide_pitch_applied_input,glide_pitch_crossings" +
-                 ",glide_prediction_east_m,glide_prediction_north_m,glide_prediction_delta_m");
+                 ",glide_roll_position_rate_deg_s,glide_roll_crossings" +
+                 ",glide_prediction_east_m,glide_prediction_north_m,glide_prediction_delta_m" +
+                 ",powered_miss_corrected_m,powered_trim_applied_east_deg,powered_trim_applied_north_deg");
             engineTrace.WriteLine("ut,bit,flight_id,part,rf,ignitions,ullage,min_kn,max_kn,actual_kn,spool_s,spool_source,available,issued,faulted,armed,flameout,previous_throttle,rf_combusting,vessel_throttle,engine_propellant_available,remotetech_connected,engine_independent_throttle_fraction,is_solid,activate_ut");
             for (int i = 0; i < engines.Count; i++)
                 Debug.LogFormat("[RetroLanding] bit {0}: {1} flightID={2}", i, engines[i].Engine.part.name, engines[i].Engine.part.flightID);
@@ -1879,14 +1888,18 @@ namespace KspRetroLanding
 
         private string GlideTimingTrace(Phase phase)
         {
-            if (phase != Phase.Coast) return ",,,,,,,,";
+            if (phase != Phase.Coast) return ",,,,,,,,," + ",";
             string published = PublishedGlideUt();
-            if (glideControlUt == 0) return ",,,,,,," + "," + published;
-            return string.Format(Invariant, ",{0:F3},{1:F3},{2},{3},{4:F3},{5:F3},{6:F3},{7}",
+            // Idle glide control used to append an extra field here, which pushed the
+// published time into the roll-crossings column and shifted the rest of the
+// row. Keep it in its own column (the fourth) instead.
+            if (glideControlUt == 0) return string.Format(Invariant, ",{0},{1},{2},{3},{4},{5},{6},{7},{8},{9}", "", "", "", published, "", "", "", "", "", "");
+            return string.Format(Invariant, ",{0:F3},{1:F3},{2},{3},{4:F3},{5:F3},{6:F3},{7},{8:F3},{9}",
                 glideRates.UnsmoothedPitchTargetRate / AttitudeGuidance.Degree,
                 glideMeasuredPitchRate / AttitudeGuidance.Degree, glideControlUpdates, published,
                 glideRates.PitchBrakingAuthority / AttitudeGuidance.Degree,
-                glideRates.RequestedPitchInput, glideAppliedPitchInput, glideRates.PitchCrossings);
+                glideRates.RequestedPitchInput, glideAppliedPitchInput, glideRates.PitchCrossings,
+                glideRates.RollPositionRate / AttitudeGuidance.Degree, glideRates.RollCrossings);
         }
 
         private string PublishedGlideUt()
@@ -1907,12 +1920,16 @@ namespace KspRetroLanding
             return "," +
                 (FootprintAtmosphere.Finite(footprintPredictionEast) ? footprintPredictionEast.ToString("F2", Invariant) : "") + "," +
                 (FootprintAtmosphere.Finite(footprintPredictionNorth) ? footprintPredictionNorth.ToString("F2", Invariant) : "") + "," +
-                (FootprintAtmosphere.Finite(footprintPredictionDelta) ? footprintPredictionDelta.ToString("F2", Invariant) : "");
+                (FootprintAtmosphere.Finite(footprintPredictionDelta) ? footprintPredictionDelta.ToString("F2", Invariant) : "") + "," +
+                (FootprintAtmosphere.Finite(poweredCorrectedMiss) && FootprintAtmosphere.Finite(footprintNominalMiss)
+                    ? poweredCorrectedMiss.ToString("F2", Invariant) : "") + "," +
+                (FootprintAtmosphere.Finite(poweredTrimAppliedEast) ? poweredTrimAppliedEast.ToString("F3", Invariant) : "") + "," +
+                (FootprintAtmosphere.Finite(poweredTrimAppliedNorth) ? poweredTrimAppliedNorth.ToString("F3", Invariant) : "");
         }
 
         private string GlideRateTrace()
         {
-            if (glideControlUt == 0) return ",,,,,,,,,,";
+            if (glideControlUt == 0) return ",,,,,,,,," + ",";
             GlideRateResponse observed = glideRates.Response;
             AttitudeVector alpha = observed.Acceleration * (1 / AttitudeGuidance.Degree);
             AttitudeVector strength = observed.EstimatedStrength;

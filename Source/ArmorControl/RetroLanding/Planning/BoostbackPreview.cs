@@ -19,6 +19,12 @@ namespace LandingPoc
         // Observed arrow direction in the retrograde, pitch-up and lateral basis.
         internal AttitudeVector CurrentGlideDirection;
         internal double PreferredGlideAoa = double.NaN, PreferredGlideBank;
+        // Attitude the powered descent is expected to hold. The forecast used
+        // the coast AoA here, which understates the lift the vehicle really
+        // generates while it decelerates: body AoA reached -26 deg against a
+        // -8 deg command. When no estimate exists the caller falls back to
+        // 2.5x the configured coast AoA.
+        internal double PoweredAoa = double.NaN;
         internal bool TrackLiveGlide;
         internal bool KeepLocalApproach;
         internal double LocalApproachRadius;

@@ -24,8 +24,10 @@
 .retro-nozzle.is-producing { --nozzle-color: var(--green); background: color-mix(in srgb, var(--green) 28%, var(--ink-2)); }
 .retro-nozzle[aria-pressed="true"] { z-index: 1; outline: 1px solid var(--cyan); outline-offset: 2px; }
 .retro-nozzle:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
-#retroThrustCenter, .retro-bay-key span { display: inline-block; width: 8px; height: 8px; background: var(--amber); transform: rotate(45deg); }
+.retro-thrust-marker { display: inline-block; width: 8px; height: 8px; background: var(--amber); transform: rotate(45deg); }
+.retro-mass-marker { display: inline-block; width: 10px; height: 10px; background: linear-gradient(var(--cyan), var(--cyan)) center / 100% 2px no-repeat, linear-gradient(var(--cyan), var(--cyan)) center / 2px 100% no-repeat; }
 #retroThrustCenter { position: absolute; z-index: 2; transform: translate(-50%, -50%) rotate(45deg); pointer-events: none; }
+#retroMassCenter { position: absolute; z-index: 3; width: 14px; height: 14px; transform: translate(-50%, -50%); pointer-events: none; }
 .retro-bay-readback label { display: grid; gap: 6px; color: var(--muted); }
 .retro-bay-readback select { min-height: 40px; width: 100%; min-width: 0; padding: 6px; border: 1px solid var(--line); background: var(--ink-2); color: var(--paper); text-overflow: ellipsis; }
 .retro-bay-readback dl { margin: 12px 0; }
@@ -33,6 +35,7 @@
 .retro-bay-readback dt, .retro-bay-key { color: var(--muted); font-size: 12px; }
 .retro-bay-readback dd { margin: 0; font: 500 13px var(--mono); }
 .retro-bay-key { display: flex; align-items: center; gap: 8px; margin: 0; }
+.retro-bay-key + .retro-bay-key { margin-top: 4px; }
 .retro-target-picker { display: grid; gap: 10px; padding: 12px 14px; border-top: 1px solid var(--line); }
 .retro-target-source { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--muted); }
 .retro-target-source select { flex: 1; min-width: 155px; min-height: 36px; padding: 6px; border: 1px solid var(--line); background: var(--ink-2); color: var(--paper); }

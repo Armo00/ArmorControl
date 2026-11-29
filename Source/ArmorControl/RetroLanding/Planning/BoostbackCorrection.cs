@@ -58,8 +58,21 @@ namespace LandingPoc
         private BoostbackCorrectionResult FindCorrection(BoostbackCorrectionInput live)
         {
             var watch = Stopwatch.StartNew();
-            double aoa = input.DefaultAoa;
-            FootprintAtmosphere air = input.DefaultAtmosphere;
+            // Predict the glide the guidance will actually fly. Using the default
+            // AoA regardless made the cutoff estimate land 500-950 m away from the
+            // real touchdown, because the glide search replaces the default with
+            // an attitude that can differ by 20 degrees. Fall back to the default
+            // when there is no usable plan.
+            bool planned = FootprintAtmosphere.Finite(input.PreferredGlideAoa) &&
+                input.PreferredGlideAoa >= input.MinimumAoa && input.PreferredGlideAoa <= input.MaximumAoa;
+            // Without a glide plan the forecast has to assume an attitude. Use
+            // the powered-phase estimate (default 2.5x the coast AoA) instead
+            // of the coast value, which understates the landing lift.
+            double poweredFallback = FootprintAtmosphere.Finite(input.PoweredAoa)
+                ? input.PoweredAoa : 2.5 * input.DefaultAoa;
+            double aoa = planned ? input.PreferredGlideAoa : poweredFallback;
+            FootprintAtmosphere pitched = aoa != input.DefaultAoa ? PitchAtmosphere(aoa) : null;
+            FootprintAtmosphere air = pitched ?? input.DefaultAtmosphere;
             // Keep the prior bank only when its glide sample is usable.
             double preferred = input.PreferredGlideAoa;
             double roll = input.PreferredGlideBank;

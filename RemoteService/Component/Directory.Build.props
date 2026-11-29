@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <KspRoot Condition="'$(KspRoot)' == '' and '$(KSP_ROOT)' != ''">$(KSP_ROOT)</KspRoot>
+    <KspRoot Condition="'$(KspRoot)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\..'))</KspRoot>
+    <BaseIntermediateOutputPath>$(KspRoot)/BuildArtifacts/ArmorControl/RemoteComponent/obj/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>
