@@ -96,6 +96,12 @@ namespace LandingPoc
         internal const double FineEntryAngle = 10;
         // Minimum seconds in Fine before the cutoff may fire.
         internal const double FineGuardSeconds = 3;
+        // Fine is split in two: Fine1 trims the landing point from 50 km down to
+        // 10 km with the boostback attitude and a 3 G ceiling, Fine2 finishes on a
+        // single engine at minimum thrust.
+        internal const double FineOneDistance = 50000;
+        internal const double FineTwoDistance = 10000;
+        internal const double FineOneMaxG = 3;
         internal const double BoostbackCutoffWindow = 2500;
         // 1 km, matching the reference recovery script. 300 m was smaller than
         // one correction step (the predicted miss moves about 420 m between
@@ -103,8 +109,10 @@ namespace LandingPoc
         internal const double BoostbackCutoffDistance = 1000;
         internal const double InitialGlideTolerance = 3000;
         internal const double BoostbackImpulseLimit = 1.5;
-        internal const double MainCorrectionInterval = 1.0;
-        internal const double FineCorrectionInterval = 0.5;
+        // Doubled from 1.0: one correction per second was too coarse for a
+        // closing prediction that moves kilometres between samples.
+        internal const double MainCorrectionInterval = 0.5;
+        internal const double FineCorrectionInterval = 0.25;
 
         internal static double CorrectionInterval(BoostbackStage stage) =>
             stage == BoostbackStage.Fine ? FineCorrectionInterval : MainCorrectionInterval;

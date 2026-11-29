@@ -610,8 +610,13 @@ namespace KspRetroLanding
                 precision != 0 && (flight.EstablishedThrust & precision) == precision, miss, cfg);
             if (coarse && fallback.SamplesFromSource < 2 && previous == BoostbackStage.Initial && stage == BoostbackStage.Full)
                 stage = previous;
-            long mask = TargetedLandingGuidance.BoostbackMask(stage, precision, active.Boost.Engines);
+            bool fineTwo = stage == BoostbackStage.Fine && miss <= TargetedLandingGuidance.FineTwoDistance;
+            long mask = fineTwo
+                ? TargetedLandingGuidance.BoostbackMask(stage, precision, precision)
+                : TargetedLandingGuidance.BoostbackMask(stage, precision, active.Boost.Engines);
             double minimum = active.TrimMinimum, maximum = trimMaximum;
+            if (stage == BoostbackStage.Fine && !fineTwo)
+                maximum = Math.Min(maximum, flight.Mass * TargetedLandingGuidance.FineOneMaxG * Settings.G0);
             if (mask != 0 && mask != precision &&
                 !controller.TryBoostbackLimits(mask, flight, out minimum, out maximum)) return false;
             if (previous != stage && stage == BoostbackStage.Fine)

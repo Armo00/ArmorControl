@@ -17,6 +17,9 @@ namespace LandingPoc
 
     internal sealed class BoostbackCorrectionResult
     {
+        // Same state at 0 deg AoA: comparing it with CutNow shows whether the
+        // configured coast AoA actually reaches the aerodynamic model.
+        internal BoostbackApproach CutNowZero;
         internal BoostbackApproach CutNow, AfterCorrection;
         internal AttitudeVector Direction; // Body-fixed Cartesian, as in propagation.
         internal AttitudeVector StartPosition, StartVelocity, EndPosition, EndVelocity;
@@ -105,6 +108,8 @@ namespace LandingPoc
             };
             var axis = ToBodyFixed(live.Direction).Unit;
             result.CutNow = Forecast(axis, 0, 0, out _);
+            // Zero-AoA twin of CutNow: same state, same table, different attitude.
+            result.CutNowZero = CorrectionTrace(live, axis, 0, 0, air, 0, roll, out _);
             result.TailImpulse = result.CutNow?.BoostThrustDeltaV ?? double.NaN;
             bool cutoffFeasible = result.CutNow?.Safe == true && (!live.RequireEntry || result.CutNow.Touchdown.EntryCompleted);
 
