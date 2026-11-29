@@ -558,6 +558,7 @@ namespace LandingPoc
             settings.Gravity = gravityParameter / motion.Position.Dot(motion.Position);
             settings.CoastPitchAoaDegrees = aoa;
               settings.PoweredPitchAoaDegrees = poweredAoa;
+              settings.PoweredAero = input.DirectGlideAero;
               settings.GroundAltitude = input.WaypointHeight;
             var controller = new Controller(engines, settings, input.BackupTorque);
             if (motion.ObservedAboveEntry && flight.SeaLevelAltitude <= settings.EntryBurnAltitude)

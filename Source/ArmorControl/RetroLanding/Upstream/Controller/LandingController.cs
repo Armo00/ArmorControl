@@ -64,6 +64,10 @@ namespace LandingPoc
         // Sea level altitude of the target ground. MaxIgnitionAltitude is a
         // clearance, so the comparison must convert.
         public double GroundAltitude;
+        // FAR pitch grid for the powered forecast. The cutoff path builds its own
+        // controller where the glide forecast holds nothing, so the grid has to
+        // travel with the settings or the powered angle is ignored again.
+        internal DirectGlideAero PoweredAero;
         public double VesselTargetEastOffset, VesselTargetNorthOffset;
         public double CoastPitchAoaMinimum = double.NaN, CoastPitchAoaMaximum = double.NaN;
         internal double MinimumCoastPitch => double.IsNaN(CoastPitchAoaMinimum) ? CoastPitchAoaDegrees : CoastPitchAoaMinimum;

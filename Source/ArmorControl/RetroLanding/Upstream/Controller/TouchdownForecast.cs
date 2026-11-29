@@ -451,7 +451,7 @@ namespace LandingPoc
                                     // `direct` is only built inside the glide window and is
                                     // null once the burn starts, so read the grid from the
                                     // glide forecast itself: it keeps the last FAR samples.
-                                    direct: glide.Direct?.Aero,
+                                    direct: glide.Direct?.Aero ?? cfg.PoweredAero,
                                     offsets: new GlideOffsets(cfg.PoweredPitchAoaDegrees, 0)), 20);
                         nextAero = result.Seconds + 1;
                         s.AeroForecastAge = 0;

@@ -905,8 +905,10 @@ namespace KspRetroLanding
             double isp = cfg.SpecificImpulse;
             foreach (Engine engine in specs) isp = Math.Max(isp, engine.SpecificImpulse);
             GlideOffsets observedGlideOffsets = default;
+            bool glideAttitudeMeasured = false;
             if (trackLiveGlide)
             {
+                glideAttitudeMeasured = true;
                 observedGlideOffsets = AttitudeGuidance.DirectGlideAngles(AttitudeCoordinates(-velocity.normalized),
                     AttitudeCoordinates(frame.up), AttitudeCoordinates(up), LocalNorth(up));
             }
@@ -920,7 +922,7 @@ namespace KspRetroLanding
               // descending: during the boostback turn it points forward and
               // carries no information about the powered attitude.
               double measuredGlideAoa = observedGlideOffsets.Pitch;
-              bool poweredSample = Vector3d.Dot(velocity, up) < 0 && Math.Abs(observedGlideOffsets.Pitch) < 60;
+            bool poweredSample = glideAttitudeMeasured && Vector3d.Dot(velocity, up) < 0 && Math.Abs(observedGlideOffsets.Pitch) < 60;
               double measuredPoweredAoa = poweredSample ? observedGlideOffsets.Pitch : double.NaN;
             var input = new BoostbackPreviewInput
             {

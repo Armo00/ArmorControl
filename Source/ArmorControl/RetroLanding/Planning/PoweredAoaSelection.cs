@@ -29,6 +29,11 @@ namespace LandingPoc
             return 2.5 * coastAoa;
         }
 
+        // Which aerodynamic table the powered branch must use. The cutoff
+        // forecast builds its own controller, where the glide forecast holds no
+        // grid; without a second source the angle it passes is ignored.
+        internal static string AeroSource(bool glideGrid, bool carriedGrid)
+            => glideGrid ? "glide" : carriedGrid ? "carried" : "none";
         // What the forecast actually used. A parameter that arrives and is not
         // consumed was the recurring failure in this area, so the chosen source
         // and angle are recorded rather than inferred afterwards.
