@@ -986,6 +986,7 @@ namespace KspRetroLanding
                 if (span > 50 && FootprintAtmosphere.Finite(offset) && offset != 0)
                 {
                     double scale = offset / span;
+                    targeted.AppliedDownrangeOffset = offset;
                     FootprintGeometry.Destination(targeted.Latitude, targeted.Longitude,
                         northMetres * scale, eastMetres * scale, bodyRadius,
                         out targeted.AimLatitude, out targeted.AimLongitude);
@@ -994,6 +995,7 @@ namespace KspRetroLanding
                 {
                     targeted.AimLatitude = targeted.Latitude;
                     targeted.AimLongitude = targeted.Longitude;
+                    targeted.AppliedDownrangeOffset = 0;
                 }
             }
             if (targeted != null && !(now < targeted.NextTrajectoriesSample))
