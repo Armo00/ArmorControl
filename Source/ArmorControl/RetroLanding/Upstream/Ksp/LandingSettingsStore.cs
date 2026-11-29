@@ -156,6 +156,8 @@ namespace KspRetroLanding
                 CoastPitchMax = ReadAoaBound(node, "coastPitchMax", fallback.CoastPitchMax),
                 VesselTargetEastOffset = Number(node, "vesselTargetEastOffset", fallback.VesselTargetEastOffset, -double.MaxValue),
                 VesselTargetNorthOffset = Number(node, "vesselTargetNorthOffset", fallback.VesselTargetNorthOffset, -double.MaxValue),
+                BoostbackDownrangeOffset = Number(node, "boostbackDownrangeOffset", fallback.BoostbackDownrangeOffset, -double.MaxValue),
+                LandingDownrangeOffset = Number(node, "landingDownrangeOffset", fallback.LandingDownrangeOffset, -double.MaxValue),
                 MaxIgnitionAltitude = Number(node, "maxIgnitionAltitude", fallback.MaxIgnitionAltitude, 0),
                 EntryAltitude = Number(node, "entryAltitude", fallback.EntryAltitude, double.Epsilon),
                 EntrySpeed = Number(node, "entrySpeed", fallback.EntrySpeed, double.Epsilon),
@@ -189,6 +191,8 @@ namespace KspRetroLanding
             node.AddValue("coastPitchMax", double.IsNaN(values.CoastPitchMax) ? "default" : values.CoastPitchMax.ToString("R", Invariant));
             node.AddValue("vesselTargetEastOffset", values.VesselTargetEastOffset.ToString("R", Invariant));
             node.AddValue("vesselTargetNorthOffset", values.VesselTargetNorthOffset.ToString("R", Invariant));
+            node.AddValue("boostbackDownrangeOffset", values.BoostbackDownrangeOffset.ToString("R", Invariant));
+            node.AddValue("landingDownrangeOffset", values.LandingDownrangeOffset.ToString("R", Invariant));
             node.AddValue("maxIgnitionAltitude", values.MaxIgnitionAltitude.ToString("R", Invariant));
             node.AddValue("entryAltitude", values.EntryAltitude.ToString("R", Invariant));
             node.AddValue("entrySpeed", values.EntrySpeed.ToString("R", Invariant));
