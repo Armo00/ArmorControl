@@ -69,6 +69,10 @@ namespace LandingPoc
         // travel with the settings or the powered angle is ignored again.
         internal DirectGlideAero PoweredAero;
         public double VesselTargetEastOffset, VesselTargetNorthOffset;
+        // Shift of the aim point along the vehicle-to-target direction, in metres.
+        // Negative shortens the aim. The boostback value applies during boostback
+        // only, the landing value only after it; they never add up.
+        public double BoostbackDownrangeOffset, LandingDownrangeOffset;
         public double CoastPitchAoaMinimum = double.NaN, CoastPitchAoaMaximum = double.NaN;
         internal double MinimumCoastPitch => double.IsNaN(CoastPitchAoaMinimum) ? CoastPitchAoaDegrees : CoastPitchAoaMinimum;
         internal double MaximumCoastPitch => double.IsNaN(CoastPitchAoaMaximum) ? CoastPitchAoaDegrees : CoastPitchAoaMaximum;

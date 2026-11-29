@@ -164,6 +164,8 @@ namespace ArmorOverhaul.ArmorControl.Core
                     case "coastPitchMin" when number >= -90 && number <= 90: tuning.CoastPitchMin = number; break;
                     case "coastPitchMax" when number >= -90 && number <= 90: tuning.CoastPitchMax = number; break;
                     case "vesselTargetEastOffset": tuning.VesselTargetEastOffset = number; break;
+                    case "boostbackDownrangeOffset": tuning.BoostbackDownrangeOffset = number; break;
+                    case "landingDownrangeOffset": tuning.LandingDownrangeOffset = number; break;
                     case "vesselTargetNorthOffset": tuning.VesselTargetNorthOffset = number; break;
                     case "maxIgnitionKm" when number >= 0 && number <= double.MaxValue / 1000:
                         tuning.MaxIgnitionAltitude = number * 1000; break;

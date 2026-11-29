@@ -81,6 +81,7 @@ namespace KspRetroLanding
         private string coastPitchAoaText, coastPitchMinText, coastPitchMaxText;
         private string ignitionAltitudeText, entryAltitudeText, entrySpeedText;
         private string vesselEastOffsetText, vesselNorthOffsetText;
+        private string boostbackDownrangeOffsetText, landingDownrangeOffsetText;
         private double rollDegrees;
         private double pitchTrim, yawTrim, lastTrimAoa = double.NaN;
         private RetrogradeAxisControl retrogradePitch, retrogradeYaw;
@@ -358,6 +359,8 @@ namespace KspRetroLanding
             GUILayout.Label("Active " + cfg.EntryBurnSpeed.ToString("0.##", Invariant), panelLabel);
             EndSettingRow();
             DrawVesselOffset("Vessel east offset (m)", ref vesselEastOffsetText, ref cfg.VesselTargetEastOffset);
+            DrawVesselOffset("Boostback downrange offset (m)", ref boostbackDownrangeOffsetText, ref cfg.BoostbackDownrangeOffset);
+            DrawVesselOffset("Landing downrange offset (m)", ref landingDownrangeOffsetText, ref cfg.LandingDownrangeOffset);
             DrawVesselOffset("Vessel north offset (m)", ref vesselNorthOffsetText, ref cfg.VesselTargetNorthOffset);
             cfg.OptimizeFuel = GUILayout.Toggle(cfg.OptimizeFuel, "Optimize fuel");
             cfg.OptimizeRecoveryTrajectory = GUILayout.Toggle(cfg.OptimizeRecoveryTrajectory, "Optimize recovery trajectory");
@@ -965,6 +968,33 @@ namespace KspRetroLanding
                     "\"entryRetrograde\":true,\"highRetrograde\":true,\"lowRetrograde\":true,\"finalRetrograde\":true}}", glideAoa);
                 string profileMessage;
                 ArmorOverhaul.ArmorControl.Core.TrajectoriesBridge.ApplyProfile(profile, out profileMessage);
+            }
+            // Aim point: the target shifted along the vehicle-to-target direction.
+            // Negative moves it back towards the vehicle, which shortens the aim.
+            // Boostback and landing use separate offsets and never add up.
+            if (targeted != null && vessel != null && FootprintAtmosphere.Finite(targeted.Latitude) &&
+                FootprintAtmosphere.Finite(targeted.Longitude) && vessel.mainBody != null)
+            {
+                double bodyRadius = vessel.mainBody.Radius;
+                double dLat = targeted.Latitude - vessel.latitude;
+                double dLon = targeted.Longitude - vessel.longitude;
+                double northMetres = dLat * Math.PI / 180 * bodyRadius;
+                double eastMetres = dLon * Math.PI / 180 * bodyRadius * Math.Cos(vessel.latitude * Math.PI / 180);
+                double span = Math.Sqrt(northMetres * northMetres + eastMetres * eastMetres);
+                double offset = command.Phase == Phase.Boostback
+                    ? cfg.BoostbackDownrangeOffset : cfg.LandingDownrangeOffset;
+                if (span > 50 && FootprintAtmosphere.Finite(offset) && offset != 0)
+                {
+                    double scale = offset / span;
+                    FootprintGeometry.Destination(targeted.Latitude, targeted.Longitude,
+                        northMetres * scale, eastMetres * scale, bodyRadius,
+                        out targeted.AimLatitude, out targeted.AimLongitude);
+                }
+                else
+                {
+                    targeted.AimLatitude = targeted.Latitude;
+                    targeted.AimLongitude = targeted.Longitude;
+                }
             }
             if (targeted != null && !(now < targeted.NextTrajectoriesSample))
             {

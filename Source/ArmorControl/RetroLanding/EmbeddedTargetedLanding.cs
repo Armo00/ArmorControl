@@ -78,6 +78,9 @@ namespace KspRetroLanding
             // Increments every time a plan is stored. CorrectionAt cannot tell
             // an initial plan from a recompute that happened in the same frame.
             internal long PlanSequence;
+            // Aim point used by the forecasts: the target shifted along the
+            // vehicle-to-target direction by the configured downrange offset.
+            internal double AimLatitude = double.NaN, AimLongitude = double.NaN;
             // Trajectories' own impact prediction, sampled during boostback so the
             // flight record can compare it with our forecast and our ballistic
             // estimate. Its model differs from ours, so this must be measured.
@@ -973,7 +976,9 @@ namespace KspRetroLanding
                 BoostbackBodyAxis = new AttitudeVector(Vector3d.Dot(east, frame.up),
                     Vector3d.Dot(north, frame.up), Vector3d.Dot(up, frame.up)),
                 BoostbackTurnRate = TurnDegreesPerSecond * AttitudeGuidance.Degree,
-                WaypointLatitude = active.Latitude, WaypointLongitude = active.Longitude, WaypointHeight = active.Height,
+                WaypointLatitude = FootprintAtmosphere.Finite(active.AimLatitude) ? active.AimLatitude : active.Latitude,
+                WaypointLongitude = FootprintAtmosphere.Finite(active.AimLongitude) ? active.AimLongitude : active.Longitude,
+                WaypointHeight = active.Height,
                 PositionTolerance = search == TargetedSearch.Glide
                     ? TargetedLandingGuidance.GlideTolerance(flight.SeaLevelAltitude, active.Height, cfg)
                     : TargetedLandingGuidance.ApproachTolerance,

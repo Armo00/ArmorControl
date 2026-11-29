@@ -48,6 +48,8 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             Append(json, "coastPitchMin", value.Tuning.CoastPitchMin);
             Append(json, "coastPitchMax", value.Tuning.CoastPitchMax);
             Append(json, "vesselTargetEastOffset", value.Tuning.VesselTargetEastOffset);
+            Append(json, "boostbackDownrangeOffset", value.Tuning.BoostbackDownrangeOffset);
+            Append(json, "landingDownrangeOffset", value.Tuning.LandingDownrangeOffset);
             Append(json, "vesselTargetNorthOffset", value.Tuning.VesselTargetNorthOffset);
             Append(json, "maxIgnitionKm", value.Tuning.MaxIgnitionAltitude / 1000);
             Append(json, "entryAltitudeKm", value.Tuning.EntryAltitude / 1000);

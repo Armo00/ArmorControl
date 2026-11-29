@@ -12,6 +12,7 @@ namespace KspRetroLanding
         internal double CoastPitchMin, CoastPitchMax;
         internal double BoostbackMaxG, EntryMaxG, BoostbackStartAoa, BoostbackFineDistance;
         internal double VesselTargetEastOffset, VesselTargetNorthOffset;
+        internal double BoostbackDownrangeOffset, LandingDownrangeOffset;
         internal bool OptimizeFuel, OptimizeRecoveryTrajectory;
 
         internal LandingTuning(Settings settings, double roll)
@@ -28,6 +29,8 @@ namespace KspRetroLanding
             CoastPitchMax = settings.CoastPitchAoaMaximum;
             VesselTargetEastOffset = settings.VesselTargetEastOffset;
             VesselTargetNorthOffset = settings.VesselTargetNorthOffset;
+            BoostbackDownrangeOffset = settings.BoostbackDownrangeOffset;
+            LandingDownrangeOffset = settings.LandingDownrangeOffset;
             MaxIgnitionAltitude = settings.MaxIgnitionAltitude;
             EntryAltitude = settings.EntryBurnAltitude;
             EntrySpeed = settings.EntryBurnSpeed;
@@ -49,6 +52,8 @@ namespace KspRetroLanding
             settings.CoastPitchAoaMaximum = CoastPitchMax;
             settings.VesselTargetEastOffset = VesselTargetEastOffset;
             settings.VesselTargetNorthOffset = VesselTargetNorthOffset;
+            settings.BoostbackDownrangeOffset = BoostbackDownrangeOffset;
+            settings.LandingDownrangeOffset = LandingDownrangeOffset;
             settings.MaxIgnitionAltitude = MaxIgnitionAltitude;
             settings.EntryBurnAltitude = EntryAltitude;
             settings.EntryBurnSpeed = EntrySpeed;
@@ -57,7 +62,9 @@ namespace KspRetroLanding
         }
 
         public bool Equals(LandingTuning other) => SameFlightSettings(other) &&
-            VesselTargetEastOffset == other.VesselTargetEastOffset && VesselTargetNorthOffset == other.VesselTargetNorthOffset;
+            VesselTargetEastOffset == other.VesselTargetEastOffset && VesselTargetNorthOffset == other.VesselTargetNorthOffset &&
+                BoostbackDownrangeOffset == other.BoostbackDownrangeOffset &&
+                LandingDownrangeOffset == other.LandingDownrangeOffset;
 
         // Offsets are captured when a target is locked. Editing them only
         // changes future engagements.
