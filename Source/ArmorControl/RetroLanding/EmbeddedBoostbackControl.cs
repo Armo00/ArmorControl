@@ -22,18 +22,18 @@ namespace KspRetroLanding
             ",targeted_far_budget_denied,targeted_far_voxel_pending,targeted_far_invalid,boostback_landing_forecast" +
             ",targeted_glide_decision,targeted_glide_held_miss_m" +
             ",boostback_fallback_attempts,boostback_fallback_reason,boostback_fallback_offset_km,boostback_fallback_degraded" +
-            ",boostback_ballistic_shortfall_m,boostback_cutoff_inputs,boostback_traj_lat,boostback_traj_lon,boostback_traj_ok";
+            ",boostback_ballistic_shortfall_m,boostback_cutoff_inputs,boostback_traj_lat,boostback_traj_lon,boostback_traj_ok,boostback_after_correction_miss_m";
 
         private string BoostbackTrace(double now, Phase phase)
         {
             var active = targeted;
-            if (active == null) return new string(',', 64);
+            if (active == null) return new string(',', 65);
             string planning = BoostbackPlanningTrace(active) + string.Format(Invariant, ",{0},{1:F2},{2},{3},{4},{5},{6},{7},{8},{9},{10}",
                 active.Prediction, active.Fallback?.Miss, active.AeroSampleStatus, active.Samples[0].Valid ? 1 : 0,
                 active.Samples[1].Valid ? 1 : 0, active.AeroBudgetDenied, active.AeroVoxelPending, active.AeroInvalid,
                 active.Correction?.CutNow?.Touchdown.Status ?? active.Boost?.Touchdown.Status,
                 active.GlideDecision, FootprintAtmosphere.Finite(active.HeldGlideMiss) ? active.HeldGlideMiss.ToString("F2", Invariant) : "") +
-                string.Format(Invariant, ",{0},{1},{2},{3},{4},{5},{6},{7},{8}", active.DegradeAttempts,
+                string.Format(Invariant, ",{0},{1},{2},{3},{4},{5},{6},{7},{8},{9}", active.DegradeAttempts,
                     active.DegradeReason ?? "",
                     FootprintAtmosphere.Finite(active.DegradeOffsetKm) ? active.DegradeOffsetKm.ToString("F2", Invariant) : "",
                     active.DegradeActive ? "1" : "0",
@@ -42,7 +42,10 @@ namespace KspRetroLanding
                     active.CutoffInputs ?? "",
                     FootprintAtmosphere.Finite(active.TrajectoriesLatitude) ? active.TrajectoriesLatitude.ToString("F6", Invariant) : "",
                     FootprintAtmosphere.Finite(active.TrajectoriesLongitude) ? active.TrajectoriesLongitude.ToString("F6", Invariant) : "",
-                    FootprintAtmosphere.Finite(active.TrajectoriesLatitude) ? "1" : "0");
+                    FootprintAtmosphere.Finite(active.TrajectoriesLatitude) ? "1" : "0",
+                    active.Correction?.AfterCorrection != null &&
+                    FootprintAtmosphere.Finite(active.Correction.AfterCorrection.MissDistance)
+                        ? active.Correction.AfterCorrection.MissDistance.ToString("F1", Invariant) : "");
             if (active.Boost == null)
                 return new string(',', 24) + string.Format(Invariant, ",{0:F3},{1}", active.LastSearchMilliseconds,
                     active.LastSearchTraces) + new string(',', 7) + planning;
