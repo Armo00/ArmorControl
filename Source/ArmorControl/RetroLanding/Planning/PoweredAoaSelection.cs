@@ -29,6 +29,15 @@ namespace LandingPoc
             return 2.5 * coastAoa;
         }
 
+        // First-order angle interpolation between the 0 degree and coast-AoA
+        // samples. AccelerationWithPitchFraction cannot do this: it picks the
+        // table from the sign and returns the full sample at 1, so a sign flip
+        // or a larger magnitude is lost. This extrapolates without a cap.
+        internal static double Extrapolate(double atZero, double atCoast, double poweredAoa, double coastAoa)
+        {
+            if (coastAoa == 0 || !Finite(coastAoa)) return atZero;
+            return atZero + (poweredAoa / coastAoa) * (atCoast - atZero);
+        }
         // Which aerodynamic table the powered branch must use. The cutoff
         // forecast builds its own controller, where the glide forecast holds no
         // grid; without a second source the angle it passes is ignored.

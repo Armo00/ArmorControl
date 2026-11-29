@@ -420,9 +420,18 @@ namespace LandingPoc
                         return atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, false,
                             out along, out up, out _, direct: grid,
                             offsets: new GlideOffsets(poweredAoa, 0));
-                    double fraction = coastAoa == 0 ? 0 : poweredAoa / coastAoa;
-                    return atmosphere.AccelerationWithPitchFraction(alt, hSpeed, vSpeed, mass,
-                        fraction, 0, out along, out up, out _);
+                    // Two samples, then extrapolate on angle. The fraction form
+                    // picks its table from the sign and returns the full sample at
+                    // 1.0, so a sign flip or a larger magnitude was lost; this keeps
+                    // both. First order in angle, which is all the data supports.
+                    along = up = 0;
+                    if (!atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, false,
+                        out double zeroAlong, out double zeroUp, out _)) return false;
+                    if (!atmosphere.Acceleration(alt, hSpeed, vSpeed, mass, true,
+                        out double coastAlong, out double coastUp, out double coastCross)) return false;
+                    along = PoweredAoaSelection.Extrapolate(zeroAlong, coastAlong, poweredAoa, coastAoa);
+                    up = PoweredAoaSelection.Extrapolate(zeroUp, coastUp, poweredAoa, coastAoa);
+                    return true;
                 }
 
                 if (coasting)
