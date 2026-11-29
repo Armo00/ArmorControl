@@ -78,6 +78,11 @@ namespace KspRetroLanding
             // Increments every time a plan is stored. CorrectionAt cannot tell
             // an initial plan from a recompute that happened in the same frame.
             internal long PlanSequence;
+            // Trajectories' own impact prediction, sampled during boostback so the
+            // flight record can compare it with our forecast and our ballistic
+            // estimate. Its model differs from ours, so this must be measured.
+            internal double TrajectoriesLatitude = double.NaN, TrajectoriesLongitude = double.NaN;
+            internal double NextTrajectoriesSample = double.NaN;
             // The FAR grid captured during the glide. The live controller can use
             // it for the powered phase: by then the vehicle has just flown the
             // glide, so this is the freshest grid that exists.
