@@ -431,8 +431,40 @@ namespace LandingPoc
                 }
                 else
                 {
-                    s.AeroForecast = null;
-                    nextAero = 0;
+                    // The powered descent used to drop the aero forecast outright,
+                    // so the landing prediction had no lift or drag exactly where
+                    // the vehicle flies tens of degrees off retrograde. Integrate
+                    // it here with the powered assumption instead.
+                    if (!skipPlanning && !screenOnly && !unpowered && air.IsAtmospheric &&
+                        !double.IsNaN(cfg.PoweredPitchAoaDegrees) && s.Height <= cfg.MaxIgnitionAltitude &&
+                        result.Seconds >= nextAero)
+                    {
+                        double poweredMass = s.Mass;
+                        s.AeroForecast = AeroCoastForecast.Integrate(s, cfg.Gravity,
+                            (double h, double x, double z, out double sampleX, out double sampleUp) =>
+                                // Use the FAR pitch grid interpolated at the powered
+                                // angle. The fraction form could not express a sign
+                                // flip or a larger magnitude: it only scales the
+                                // single configured pitch sample.
+                                air.Acceleration(ground + h, x, z, poweredMass, false,
+                                    out sampleX, out sampleUp, out _,
+                                    // `direct` is only built inside the glide window and is
+                                    // null once the burn starts, so read the grid from the
+                                    // glide forecast itself: it keeps the last FAR samples.
+                                    direct: glide.Direct?.Aero,
+                                    offsets: new GlideOffsets(cfg.PoweredPitchAoaDegrees, 0)), 20);
+                        nextAero = result.Seconds + 1;
+                        s.AeroForecastAge = 0;
+                    }
+                    else if (!air.IsAtmospheric || double.IsNaN(cfg.PoweredPitchAoaDegrees) ||
+                        s.Height > cfg.MaxIgnitionAltitude)
+                    {
+                        // Only drop the forecast when the powered window is left;
+                        // clearing it every frame between refreshes threw away a
+                        // result that was still valid.
+                        s.AeroForecast = null;
+                        nextAero = 0;
+                    }
                     s.AlignmentSeconds = 0;
                 }
 

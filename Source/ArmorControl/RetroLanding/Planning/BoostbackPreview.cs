@@ -25,6 +25,19 @@ namespace LandingPoc
         // -8 deg command. When no estimate exists the caller falls back to
         // 2.5x the configured coast AoA.
         internal double PoweredAoa = double.NaN;
+        // Attitude actually flown right now, not the value the plan assumes.
+        // The forecast understated lift by hundreds of metres because it used
+        // the configured AoA while the vehicle flew a different one.
+        internal double MeasuredGlideAoa = double.NaN;
+        internal double MeasuredPoweredAoa = double.NaN;
+        // Set only where the attitude was actually sampled. Without these a
+        // default-constructed input presents 0 deg as a valid measurement and
+        // the fallback is skipped.
+        internal bool MeasuredGlideAoaValid, MeasuredPoweredAoaValid;
+        // True only when the powered attitude was actually sampled this frame.
+        // Deriving validity from the value lets a default 0 deg pass as a
+        // measurement; this flag records the event instead.
+        internal bool PoweredSampleTaken;
         internal bool TrackLiveGlide;
         internal bool KeepLocalApproach;
         internal double LocalApproachRadius;
@@ -519,7 +532,8 @@ namespace LandingPoc
         }
 
         private BoostbackApproach FinishTrace(TrajectoryState motion, Flight flight, Engine[] engines,
-            BoostbackApproach trial, FootprintAtmosphere atmosphere, bool screen = false, bool returnOnly = false)
+            BoostbackApproach trial, FootprintAtmosphere atmosphere, bool screen = false, bool returnOnly = false,
+              double poweredAoa = double.NaN)
         {
             double aoa = trial.PitchAoa, roll = trial.GlideBank;
             if (!CoastToHandoff(ref motion, atmosphere, flight.Mass, aoa, roll, out double coast)) return null;
@@ -543,6 +557,8 @@ namespace LandingPoc
             Settings settings = input.Settings.Copy();
             settings.Gravity = gravityParameter / motion.Position.Dot(motion.Position);
             settings.CoastPitchAoaDegrees = aoa;
+              settings.PoweredPitchAoaDegrees = poweredAoa;
+              settings.GroundAltitude = input.WaypointHeight;
             var controller = new Controller(engines, settings, input.BackupTorque);
             if (motion.ObservedAboveEntry && flight.SeaLevelAltitude <= settings.EntryBurnAltitude)
                 controller.ObserveBoostbackAltitude(settings.EntryBurnAltitude + 1);

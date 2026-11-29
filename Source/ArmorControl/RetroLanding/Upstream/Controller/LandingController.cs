@@ -58,6 +58,12 @@ namespace LandingPoc
             return MaxG;
         }
         public double CoastPitchAoaDegrees;
+        // Attitude assumed for the powered descent. The trace used to take one
+        // AoA for the whole descent, so the burn inherited the glide value.
+        public double PoweredPitchAoaDegrees = double.NaN;
+        // Sea level altitude of the target ground. MaxIgnitionAltitude is a
+        // clearance, so the comparison must convert.
+        public double GroundAltitude;
         public double VesselTargetEastOffset, VesselTargetNorthOffset;
         public double CoastPitchAoaMinimum = double.NaN, CoastPitchAoaMaximum = double.NaN;
         internal double MinimumCoastPitch => double.IsNaN(CoastPitchAoaMinimum) ? CoastPitchAoaDegrees : CoastPitchAoaMinimum;
@@ -86,7 +92,10 @@ namespace LandingPoc
 
         internal double CoastPitchAoaAt(double seaLevelAltitude)
         {
-            return seaLevelAltitude < EntryBurnAltitude ? CoastPitchAoaDegrees : 0;
+            if (!(seaLevelAltitude < EntryBurnAltitude)) return 0;
+            if (!double.IsNaN(PoweredPitchAoaDegrees) && seaLevelAltitude - GroundAltitude <= MaxIgnitionAltitude)
+                return PoweredPitchAoaDegrees;
+            return CoastPitchAoaDegrees;
         }
     }
 

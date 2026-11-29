@@ -64,6 +64,10 @@ namespace KspRetroLanding
 // land on the same point, and that must still record a zero change; only a
 // repeat read of the same snapshot may keep the earlier delta.
               double stamp = value.Published;
+                // A boostback plan is rebuilt on its own schedule, so the key
+                // mixes in its stamp; Published alone treats a recompute as a
+                // repeat read and drops the delta.
+                if (FootprintAtmosphere.Finite(value.PlanStamp)) stamp += value.PlanStamp;
               if (FootprintAtmosphere.Finite(stamp) && stamp == footprintPredictionStamp) return;
               footprintPredictionStamp = stamp;
             if (FootprintAtmosphere.Finite(footprintPredictionEast) && FootprintAtmosphere.Finite(footprintPredictionNorth))

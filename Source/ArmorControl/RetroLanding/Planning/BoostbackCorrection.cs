@@ -68,9 +68,31 @@ namespace LandingPoc
             // Without a glide plan the forecast has to assume an attitude. Use
             // the powered-phase estimate (default 2.5x the coast AoA) instead
             // of the coast value, which understates the landing lift.
-            double poweredFallback = FootprintAtmosphere.Finite(input.PoweredAoa)
-                ? input.PoweredAoa : 2.5 * input.DefaultAoa;
-            double aoa = planned ? input.PreferredGlideAoa : poweredFallback;
+            // Powered phase: the measured offset from retrograde when the
+            // vehicle is already descending, otherwise the 2.5x estimate.
+            // A measured powered angle is only believable when the flight is in
+            // the powered window; the boostback path never samples it, so a
+            // default 0 must not be promoted to a measurement.
+            bool poweredMeasured = input.PoweredSampleTaken && input.MeasuredPoweredAoaValid &&
+                FootprintAtmosphere.Finite(input.MeasuredPoweredAoa) &&
+                input.Flight.Vz < 0 && input.Flight.Height <= input.Settings.MaxIgnitionAltitude;
+            double poweredFallback = poweredMeasured
+                ? input.MeasuredPoweredAoa
+                : FootprintAtmosphere.Finite(input.PoweredAoa) ? input.PoweredAoa : 2.5 * input.DefaultAoa;
+            // Unpowered part: the attitude actually flown, which on flight
+            // 055105461 was -3.3 to -4.4 deg while the forecast used the
+            // configured value; that mismatch alone was worth about 300 m.
+            // The forecast always assumes the configured default glide AoA when
+            // there is no plan. Reading the live attitude here was wrong: during
+            // boostback the body is still turning through 0 deg, so the forecast
+            // silently used 0 instead of the -8 default and credited the glide
+            // with the wrong drag and lift.
+            double aoa = planned ? input.PreferredGlideAoa : input.DefaultAoa;
+            // NOTE: the powered phase cannot take its own AoA yet. FinishTrace
+            // builds the Controller from settings.CoastPitchAoaDegrees, so the
+            // whole descent shares one attitude. Adding Settings.PoweredPitchAoa
+            // and consuming it below the ignition altitude is the remaining work.
+            _ = poweredFallback;
             FootprintAtmosphere pitched = aoa != input.DefaultAoa ? PitchAtmosphere(aoa) : null;
             FootprintAtmosphere air = pitched ?? input.DefaultAtmosphere;
             // Keep the prior bank only when its glide sample is usable.
@@ -193,10 +215,11 @@ namespace LandingPoc
 
             BoostbackApproach Forecast(AttitudeVector direction, double thrust, double seconds, out TrajectoryState atRelease)
             {
-                var landing = CorrectionTrace(live, direction, thrust, seconds, air, aoa, roll, out atRelease);
+                var landing = CorrectionTrace(live, direction, thrust, seconds, air, aoa, roll, out atRelease,
+                      poweredAoa: poweredFallback);
                 if (landing?.Safe == true || !live.AllowReturnOnly) return landing;
                 return AsReturnOnly(CorrectionTrace(live, direction, thrust, seconds, air, aoa, roll,
-                    out atRelease, returnOnly: true));
+                    out atRelease, returnOnly: true, poweredAoa: poweredFallback));
             }
         }
 
@@ -225,7 +248,7 @@ namespace LandingPoc
             initialEast * local.X + initialNorth * local.Y + initial.Position.Unit * local.Z;
 
         private BoostbackApproach CorrectionTrace(BoostbackCorrectionInput live, AttitudeVector direction,
-            double thrust, double hold, FootprintAtmosphere atmosphere, double aoa, double roll, out TrajectoryState atRelease,
+            double thrust, double hold, FootprintAtmosphere atmosphere, double aoa, double roll, out TrajectoryState atRelease, double poweredAoa = double.NaN,
             bool returnOnly = false)
         {
             var motion = initial;
@@ -277,7 +300,7 @@ namespace LandingPoc
             }
             trial.CutoffSeconds = time;
             trial.BoostFuel = input.Flight.Mass - flight.Mass;
-            return FinishTrace(motion, flight, input.Engines, trial, atmosphere, returnOnly: returnOnly);
+            return FinishTrace(motion, flight, input.Engines, trial, atmosphere, returnOnly: returnOnly, poweredAoa: poweredAoa);
         }
 
         internal static double TailFraction(double elapsed, double duration) =>

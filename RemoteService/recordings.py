@@ -79,7 +79,10 @@ class Recordings:
             self.capture(folder, stop_event, notify, self.read)
             final_frames = self.merge(folder, self.raw_traces)
             _, samples = self.export(folder)
-            result = {"state": "complete", "samples": samples, "finalFrames": final_frames}
+            result = {"state": "complete" if samples else "empty", "samples": samples,
+                      "finalFrames": final_frames}
+            if not samples:
+                result["detail"] = "recording finished without a single sample"
         except Exception as error:
             result = {"state": "failed", "detail": str(error)}
         with self.lock:

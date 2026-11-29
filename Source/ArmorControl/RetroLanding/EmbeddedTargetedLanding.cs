@@ -75,6 +75,9 @@ namespace KspRetroLanding
             internal bool DegradeActive;
             internal double BallisticShortfall = double.NaN;
             internal double FineStartedUt = double.NaN;
+            // Increments every time a plan is stored. CorrectionAt cannot tell
+            // an initial plan from a recompute that happened in the same frame.
+            internal long PlanSequence;
             internal string CutoffInputs = "";
             internal BoostbackApproach Boost, Glide, Cutoff;
             internal BoostbackFallback Fallback;
@@ -296,7 +299,12 @@ namespace KspRetroLanding
 // accepted), not the time of this read: this snapshot is rebuilt on every
 // physics frame, so a read-time stamp would make each repeat look new.
                 snapshot = new RetroTouchdown { Status = estimate.Touchdown.Status, Waypoint = active.Name,
-                    Published = active.AcceptedGlidePublishedUt,
+                    Published = FootprintAtmosphere.Finite(active.AcceptedGlidePublishedUt)
+                        ? active.AcceptedGlidePublishedUt : active.CorrectionAt,
+                    // The boostback plan is rebuilt on its own schedule, so it carries a
+                    // distinct identity: without it a recomputed plan looks like a repeat
+                    // read of the previous one and its delta is lost.
+                    PlanStamp = active.PlanSequence,
                 HasPoint = estimate.Touchdown.HasPoint, UsesFar = estimate.Touchdown.UsesFar,
                 Atmospheric = estimate.Touchdown.Atmospheric, Latitude = estimate.Lat, Longitude = estimate.Lon,
                 MissDistance = estimate.MissDistance, MissEast = estimate.MissEast, MissNorth = estimate.MissNorth,
@@ -723,6 +731,7 @@ namespace KspRetroLanding
                 {
                     if ((active.Fallback != null || active.Boost.ReturnOnly) && !HasBoostbackPrediction(plan.Correction)) return;
                     active.Correction = plan.Correction;
+            active.PlanSequence++;
                     active.CorrectionAt = active.CapturedAt;
                     active.Cutoff = plan.Correction?.CutNow;
                 }
@@ -785,6 +794,7 @@ namespace KspRetroLanding
                 }
 
                 active.Boost = plan.DefaultAoa;
+                active.PlanSequence++;
                 active.Fallback = null;
                 SetBoostbackPrediction(active, active.Boost.ReturnOnly ? BoostbackPrediction.FarReturn : BoostbackPrediction.Far);
                 active.TrimMinimum = minimum;
@@ -900,6 +910,18 @@ namespace KspRetroLanding
                 observedGlideOffsets = AttitudeGuidance.DirectGlideAngles(AttitudeCoordinates(-velocity.normalized),
                     AttitudeCoordinates(frame.up), AttitudeCoordinates(up), LocalNorth(up));
             }
+            // Attitude actually flown, not the value the plan assumes: the forecast
+            // used the configured AoA while the vehicle flew a different one, which
+            // understated lift by hundreds of metres.
+              // observedGlideOffsets already holds the measured offset from
+              // retrograde, so both phases read the attitude actually flown.
+              // GlideOffsets.Pitch is in degrees, so the gate is in degrees too.
+              // The value is only trusted while the vehicle is actually
+              // descending: during the boostback turn it points forward and
+              // carries no information about the powered attitude.
+              double measuredGlideAoa = observedGlideOffsets.Pitch;
+              bool poweredSample = Vector3d.Dot(velocity, up) < 0 && Math.Abs(observedGlideOffsets.Pitch) < 60;
+              double measuredPoweredAoa = poweredSample ? observedGlideOffsets.Pitch : double.NaN;
             var input = new BoostbackPreviewInput
             {
                 Flight = flight, Engines = specs, Settings = cfg.Copy(), BackupTorque = BackupTorque(),
@@ -925,6 +947,11 @@ namespace KspRetroLanding
                 GlideTimeAvailable = trackLiveGlide ? embeddedFlight?.IgnitionWait ?? double.NaN : double.NaN,
                 DirectGlideAero = directGlideAero,
                 ObservedGlideOffsets = observedGlideOffsets,
+                MeasuredGlideAoa = measuredGlideAoa,
+                MeasuredPoweredAoa = measuredPoweredAoa,
+                MeasuredGlideAoaValid = true,
+                MeasuredPoweredAoaValid = FootprintAtmosphere.Finite(measuredPoweredAoa),
+                PoweredSampleTaken = poweredSample,
                 RequestedGlideOffsets = RequestedDirectGlide(active),
                 KeepLocalApproach = active.LocalApproach,
                 LocalApproachRadius = TargetedLandingGuidance.LocalApproachRadius(flight.Height),

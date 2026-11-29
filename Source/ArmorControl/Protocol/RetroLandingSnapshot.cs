@@ -54,6 +54,10 @@ namespace ArmorOverhaul.ArmorControl.Protocol
         // boostback correction timestamp stays constant through the coast and
         // cannot serve as that identity.
         internal double Published;
+        // Identity of the boostback plan that produced this snapshot. The plan is
+        // rebuilt on its own schedule, so it needs a stamp distinct from the glide
+        // publish time; otherwise a recompute looks like a repeat read.
+        internal double PlanStamp;
     }
 
     internal sealed class RetroEngineBaySnapshot

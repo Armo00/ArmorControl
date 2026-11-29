@@ -944,6 +944,13 @@ namespace KspRetroLanding
                 ? AttitudeGuidance.PitchAoa(surfaceRetrograde, AttitudeCoordinates(frame.up), localUp, north) : double.NaN;
             double targetCoastAoa = alignForLanding || glideAttitude
                 ? AttitudeGuidance.PitchAoa(surfaceRetrograde, aim, localUp, north) : coastPitchAoa;
+            // The powered aero forecast must use the attitude actually flown. A
+            // fixed 2.5x assumption was wrong by four times between two flights
+            // (6 deg on one, 26 deg on another), so feed the measured offset and
+            // leave the assumption only as the fallback.
+            cfg.PoweredPitchAoaDegrees = (command.Phase == Phase.Main || command.Phase == Phase.Final) &&
+                FootprintAtmosphere.Finite(bodyPitchAoa)
+                ? bodyPitchAoa : double.NaN;   // PitchAoa already returns degrees
             CaptureEmbeddedFlight(command, flight, bodyPitchAoa, targetCoastAoa, lateral.magnitude);
             WriteTrace(now, flight, command, error, actualThrust, supports, upright, ground, targetProjection, lateral.magnitude,
                 unpoweredCoast, enginesFiring, velocity, pointing, rollError, bodyPitchAoa, targetCoastAoa,
