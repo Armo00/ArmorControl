@@ -948,6 +948,20 @@ namespace KspRetroLanding
             // fixed 2.5x assumption was wrong by four times between two flights
             // (6 deg on one, 26 deg on another), so feed the measured offset and
             // leave the assumption only as the fallback.
+            // Trajectories' own impact point, sampled at 2 Hz for every phase of the
+            // recovery, not just boostback. Our model and theirs differ, so the
+            // comparison has to be measured rather than inferred.
+            if (targeted != null && !(now < targeted.NextTrajectoriesSample))
+            {
+                targeted.NextTrajectoriesSample = now + 0.5;
+                var trajectory = ArmorOverhaul.ArmorControl.Core.TrajectoriesBridge.Capture(vessel);
+                if (trajectory != null && trajectory.ImpactAvailable)
+                {
+                    targeted.TrajectoriesLatitude = trajectory.ImpactLatitude;
+                    targeted.TrajectoriesLongitude = trajectory.ImpactLongitude;
+                }
+                else targeted.TrajectoriesLatitude = targeted.TrajectoriesLongitude = double.NaN;
+            }
             bool poweredWindow = (command.Phase == Phase.Main || command.Phase == Phase.Final) &&
                 FootprintAtmosphere.Finite(bodyPitchAoa);
             cfg.PoweredPitchAoaDegrees = poweredWindow ? bodyPitchAoa : double.NaN;   // PitchAoa already returns degrees
