@@ -556,10 +556,11 @@ namespace KspRetroLanding
                         bool fineSettled = !FootprintAtmosphere.Finite(active.FineStartedUt) ||
                             now - active.FineStartedUt >= TargetedLandingGuidance.FineGuardSeconds;
                                                 active.CutoffInputs = estimate == null ? "no_forecast" : string.Format(
-                            System.Globalization.CultureInfo.InvariantCulture, "mag={0:F0};e={1:F0};n={2:F0};ret={3};miss={4:F0};pa={5:F1};ph={6:F0};zc={7}",
+                            System.Globalization.CultureInfo.InvariantCulture, "mag={0:F0};e={1:F0};n={2:F0};ret={3};miss={4:F0};pa={5:F1};ph={6:F0};zc={7};bc={8};ba={9:F1};bmin={10:F1}",
                             Math.Sqrt(estimate.MissEast * estimate.MissEast + estimate.MissNorth * estimate.MissNorth),
                             estimate.MissEast, estimate.MissNorth, estimate.ReturnOnly ? 1 : 0, estimate.MissDistance,
-                              AeroProbe.Aoa, AeroProbe.Altitude, AeroProbe.ZeroByCeiling);
+                              AeroProbe.Aoa, AeroProbe.Altitude, AeroProbe.ZeroByCeiling,
+                              AeroProbe.BelowCalls, AeroProbe.BelowAoa, AeroProbe.BelowMin);
                         string verdict = TargetedLandingGuidance.BoostbackCutoffReason(active.DeliveredMagnitude,
                             fallback == null ? active.Boost.BoostThrustDeltaV : 0, now, estimate,
                             active.CorrectionAt, ref active.CutoffTrend);

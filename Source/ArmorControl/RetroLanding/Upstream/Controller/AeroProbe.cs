@@ -12,12 +12,25 @@ namespace LandingPoc
         internal static long Calls;
         internal static long ZeroByCeiling;
         internal static long ZeroBySetting;
+        // Calls below the entry ceiling: these are the ones that carry the glide
+        // attitude, and the count shows whether the integration reaches them.
+        internal static long BelowCalls;
+        internal static double BelowAoa = double.NaN;
+        internal static double BelowMin = double.NaN;
+        internal static double BelowMax = double.NaN;
 
         internal static void Record(double altitude, double aoa, bool aboveCeiling)
         {
             Altitude = altitude;
             Aoa = aoa;
             Calls++;
+            if (!aboveCeiling)
+            {
+                BelowCalls++;
+                BelowAoa = aoa;
+                BelowMin = double.IsNaN(BelowMin) ? aoa : Math.Min(BelowMin, aoa);
+                BelowMax = double.IsNaN(BelowMax) ? aoa : Math.Max(BelowMax, aoa);
+            }
             if (aoa != 0) return;
             if (aboveCeiling) ZeroByCeiling++;
             else ZeroBySetting++;
@@ -26,7 +39,8 @@ namespace LandingPoc
         internal static void Reset()
         {
             Aoa = Altitude = double.NaN;
-            Calls = ZeroByCeiling = ZeroBySetting = 0;
+            Calls = ZeroByCeiling = ZeroBySetting = BelowCalls = 0;
+            BelowAoa = BelowMin = BelowMax = double.NaN;
         }
     }
 }
