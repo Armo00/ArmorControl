@@ -66,15 +66,13 @@ namespace KspRetroLanding
 
         private void StartLandingOutcome(string directory, string stamp)
         {
-            landingApproach = null;
             landingOutcomePath = Path.Combine(directory, "flight-touchdown-" + stamp + ".csv");
             nextSettlingLog = 0;
-            if (vessel != null && lastLandingVessel == vessel.id) lastLanding = null;
         }
 
         private void RecordLandingIgnition(double now, Flight flight)
         {
-            if (landingApproach != null || targeted == null || targeted.Body != vessel.mainBody) return;
+            if (landingOutcomePath == null || landingApproach != null || targeted == null || targeted.Body != vessel.mainBody) return;
             var body = vessel.mainBody;
             Vector3d up = (vessel.CoMD - body.position).normalized;
             Vector3d velocity = vessel.srf_velocity;
@@ -215,15 +213,19 @@ namespace KspRetroLanding
             return east * approach.Origin.AlongEast + north * approach.Origin.AlongNorth;
         }
 
-        private void CloseLandingOutcome(bool onContact)
+        private void FinishLandingOutcome(bool onContact)
         {
-            if (landingOutcomePath != null && vessel != null)
-            {
-                double now = Planetarium.GetUniversalTime();
-                PollLandingApproach(now);
-                if (!onContact && LastLandingFor(vessel)?.Settling == "settling") SetLandingOutcome("interrupted", now);
-                if (landingApproach?.Work != null) WriteLandingOutcome("forecasts_pending", now);
-            }
+            if (vessel == null) return;
+            bool interrupted = !onContact && LastLandingFor(vessel)?.Settling == "settling";
+            if (landingOutcomePath == null && !interrupted) return;
+            double now = Planetarium.GetUniversalTime();
+            PollLandingApproach(now);
+            if (interrupted) SetLandingOutcome("interrupted", now);
+            if (landingApproach?.Work != null) WriteLandingOutcome("forecasts_pending", now);
+        }
+
+        private void CloseLandingOutcomeTrace()
+        {
             var approach = landingApproach;
             if (approach?.Stop != null)
             {
@@ -237,12 +239,7 @@ namespace KspRetroLanding
             }
             landingApproach = null;
             landingOutcomePath = null;
-            try { landingOutcomeLog?.Dispose(); }
-            catch (IOException error)
-            {
-                Debug.LogWarning("[RetroLanding] Could not close touchdown diagnostics: " + error.Message);
-            }
-            landingOutcomeLog = null;
+            CloseTrace(ref landingOutcomeLog);
         }
     }
 }

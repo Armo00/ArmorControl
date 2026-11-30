@@ -54,6 +54,7 @@ namespace KspRetroLanding
         private LandingSettingsStore settingsStore;
         private PropellantBudget propellant;
         private StreamWriter trace, engineTrace;
+        private bool telemetryRequested;
         private double nextLog, nextThrust;
         private double previousSampleTime, coastDragRate, coastTurnRate;
         private double lastTurnRate, measuredTurnAcceleration;
@@ -155,6 +156,8 @@ namespace KspRetroLanding
             entrySpeedText = cfg.EntryBurnSpeed.ToString("0.##", Invariant);
             vesselEastOffsetText = cfg.VesselTargetEastOffset.ToString("R", Invariant);
             vesselNorthOffsetText = cfg.VesselTargetNorthOffset.ToString("R", Invariant);
+            boostbackDownrangeOffsetText = cfg.BoostbackDownrangeOffset.ToString("R", Invariant);
+            landingDownrangeOffsetText = cfg.LandingDownrangeOffset.ToString("R", Invariant);
         }
 
         private void DrawAoaBound(string label, ref string text, ref double bound)
@@ -359,11 +362,12 @@ namespace KspRetroLanding
             GUILayout.Label("Active " + cfg.EntryBurnSpeed.ToString("0.##", Invariant), panelLabel);
             EndSettingRow();
             DrawVesselOffset("Vessel east offset (m)", ref vesselEastOffsetText, ref cfg.VesselTargetEastOffset);
+            DrawVesselOffset("Vessel north offset (m)", ref vesselNorthOffsetText, ref cfg.VesselTargetNorthOffset);
             DrawVesselOffset("Boostback downrange offset (m)", ref boostbackDownrangeOffsetText, ref cfg.BoostbackDownrangeOffset);
             DrawVesselOffset("Landing downrange offset (m)", ref landingDownrangeOffsetText, ref cfg.LandingDownrangeOffset);
-            DrawVesselOffset("Vessel north offset (m)", ref vesselNorthOffsetText, ref cfg.VesselTargetNorthOffset);
             cfg.OptimizeFuel = GUILayout.Toggle(cfg.OptimizeFuel, "Optimize fuel");
             cfg.OptimizeRecoveryTrajectory = GUILayout.Toggle(cfg.OptimizeRecoveryTrajectory, "Optimize recovery trajectory");
+            cfg.RecordTelemetry = GUILayout.Toggle(cfg.RecordTelemetry, "Record recovery telemetry");
             var current = new LandingTuning(cfg, rollDegrees);
             BeginSettingRow();
             if (GUILayout.Button("Reset to defaults"))
@@ -434,7 +438,7 @@ namespace KspRetroLanding
                 AdmitModules();
                 if (requested == Mode.Control && !vessel.IsControllable)
                     throw new InvalidOperationException("KSP reports the vessel is uncontrollable.");
-                OpenTrace();
+                if (lastLandingVessel == vessel.id) lastLanding = null;
                 controller = null;
                 ResetGuidance();
                 mode = requested;
@@ -577,6 +581,7 @@ namespace KspRetroLanding
                     StopMode("Active vessel changed. Engage again.", false);
                     return;
                 }
+                SyncTelemetryRecording();
                 if (vessel.packed || RailsWarpActive)
                 {
                     SuspendForWarp();
@@ -969,35 +974,6 @@ namespace KspRetroLanding
                 string profileMessage;
                 ArmorOverhaul.ArmorControl.Core.TrajectoriesBridge.ApplyProfile(profile, out profileMessage);
             }
-            // Aim point: the target shifted along the vehicle-to-target direction.
-            // Negative moves it back towards the vehicle, which shortens the aim.
-            // Boostback and landing use separate offsets and never add up.
-            if (targeted != null && vessel != null && FootprintAtmosphere.Finite(targeted.Latitude) &&
-                FootprintAtmosphere.Finite(targeted.Longitude) && vessel.mainBody != null)
-            {
-                double bodyRadius = vessel.mainBody.Radius;
-                double dLat = targeted.Latitude - vessel.latitude;
-                double dLon = targeted.Longitude - vessel.longitude;
-                double northMetres = dLat * Math.PI / 180 * bodyRadius;
-                double eastMetres = dLon * Math.PI / 180 * bodyRadius * Math.Cos(vessel.latitude * Math.PI / 180);
-                double span = Math.Sqrt(northMetres * northMetres + eastMetres * eastMetres);
-                double offset = command.Phase == Phase.Boostback
-                    ? cfg.BoostbackDownrangeOffset : cfg.LandingDownrangeOffset;
-                if (span > 50 && FootprintAtmosphere.Finite(offset) && offset != 0)
-                {
-                    double scale = offset / span;
-                    targeted.AppliedDownrangeOffset = offset;
-                    FootprintGeometry.Destination(targeted.Latitude, targeted.Longitude,
-                        northMetres * scale, eastMetres * scale, bodyRadius,
-                        out targeted.AimLatitude, out targeted.AimLongitude);
-                }
-                else
-                {
-                    targeted.AimLatitude = targeted.Latitude;
-                    targeted.AimLongitude = targeted.Longitude;
-                    targeted.AppliedDownrangeOffset = 0;
-                }
-            }
             if (targeted != null && !(now < targeted.NextTrajectoriesSample))
             {
                 targeted.NextTrajectoriesSample = now + 0.5;
@@ -1023,10 +999,21 @@ namespace KspRetroLanding
             // grid and must hand it over or the powered angle is ignored here too.
             cfg.PoweredAero = poweredWindow ? targeted?.PoweredGrid : null;
             CaptureEmbeddedFlight(command, flight, bodyPitchAoa, targetCoastAoa, lateral.magnitude);
-            WriteTrace(now, flight, command, error, actualThrust, supports, upright, ground, targetProjection, lateral.magnitude,
-                unpoweredCoast, enginesFiring, velocity, pointing, rollError, bodyPitchAoa, targetCoastAoa,
-                glideAttitude ? AttitudeGuidance.DirectGlideAngles(surfaceRetrograde, aim, localUp, north).Yaw : double.NaN,
-                rootBody == null ? 0 : Vector3.Dot(rootBody.angularVelocity, frame.up));
+            bool phaseOrBankChanged = UpdateCommandHistory(command);
+            if (trace != null)
+            {
+                try
+                {
+                    WriteTrace(now, flight, command, error, actualThrust, supports, upright, ground, targetProjection, lateral.magnitude,
+                        unpoweredCoast, enginesFiring, velocity, pointing, rollError, bodyPitchAoa, targetCoastAoa,
+                        glideAttitude ? AttitudeGuidance.DirectGlideAngles(surfaceRetrograde, aim, localUp, north).Yaw : double.NaN,
+                        rootBody == null ? 0 : Vector3.Dot(rootBody.angularVelocity, frame.up), phaseOrBankChanged);
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    TelemetryUnavailable(ex);
+                }
+            }
             state = string.Format(Invariant, "{0} {1} | {2:0} m | Vz {3:0.0} m/s\n{4}",
                 mode, command.Phase, flight.Height, vz, command.Reason);
             if (command.Phase == Phase.Coast)
@@ -1042,7 +1029,7 @@ namespace KspRetroLanding
             if (mode == Mode.Control && command.Phase != Phase.Landed)
                 Execute(now, command, flight, pointing, rollError, startError, upright, targetProjection, actualThrust,
                     mainStartAcceleration, waypointAcceleration, finalSteering, finalDemand, finalAimRate, finalSettledAim, glideAttitude);
-            if (traceFinal)
+            if (traceFinal && trace != null)
                 WriteFinalDiagnostics(now, flight, command, ground, supports, velocity, thrustVector,
                     rawPointing, pointing, WorldDirection(rollForward), rollError, finalSteering, finalDemand, finalAimRate);
             if (mode == Mode.Control && command.Phase == Phase.Landed)
@@ -1807,6 +1794,54 @@ namespace KspRetroLanding
             ResetManualAttitude();
         }
 
+        private void SyncTelemetryRecording()
+        {
+            if (telemetryRequested == cfg.RecordTelemetry) return;
+            telemetryRequested = cfg.RecordTelemetry;
+            if (!telemetryRequested)
+            {
+                CloseTelemetryRecording();
+                return;
+            }
+            try { OpenTrace(); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                TelemetryUnavailable(ex);
+            }
+        }
+
+        private void TelemetryUnavailable(Exception error)
+        {
+            CloseTelemetryRecording();
+            Debug.LogWarning("[RetroLanding] Recovery telemetry unavailable: " + error.Message);
+        }
+
+        private void CloseTelemetryRecording()
+        {
+            CloseTrace(ref trace);
+            CloseTrace(ref engineTrace);
+            CloseFinalDiagnostics();
+            CloseLandingOutcomeTrace();
+        }
+
+        private static void CloseTrace(ref StreamWriter writer)
+        {
+            var stream = writer;
+            writer = null;
+            try { stream?.Dispose(); }
+            catch (IOException ex) { Debug.LogWarning("[RetroLanding] Closing recovery telemetry: " + ex.Message); }
+        }
+
+        private bool UpdateCommandHistory(Command command)
+        {
+            bool bankChanged = command.Engines != lastMask;
+            bool changed = command.Phase != lastPhase || bankChanged;
+            if (lastMask >= 0 && bankChanged) BankChanges++;
+            lastMask = command.Engines;
+            lastPhase = command.Phase;
+            return changed;
+        }
+
         private void OpenTrace()
         {
             string directory = RecoveryLogDirectory;
@@ -1850,8 +1885,7 @@ namespace KspRetroLanding
             engineTrace.WriteLine("ut,bit,flight_id,part,rf,ignitions,ullage,min_kn,max_kn,actual_kn,spool_s,spool_source,available,issued,faulted,armed,flameout,previous_throttle,rf_combusting,vessel_throttle,engine_propellant_available,remotetech_connected,engine_independent_throttle_fraction,is_solid,activate_ut");
             for (int i = 0; i < engines.Count; i++)
                 Debug.LogFormat("[RetroLanding] bit {0}: {1} flightID={2}", i, engines[i].Engine.part.name, engines[i].Engine.part.flightID);
-            lastMask = -1;
-            lastPhase = Phase.Coast;
+            yawCommand = yawWritten = default;
             lastYoloInhibit = null;
             lastYoloState = null;
             nextLog = 0;
@@ -1860,10 +1894,10 @@ namespace KspRetroLanding
         private void WriteTrace(double now, Flight s, Command c, double error, double thrust, int supports,
                                 double upright, GroundReading ground, double targetProjection, double horizontalSpeed,
                                 bool unpoweredCoast, int enginesFiring, Vector3d velocity, Vector3d pointing, double rollError,
-                                double bodyPitchAoa, double coastPitchAoa, double targetGlideYaw, double rollRate)
+                                double bodyPitchAoa, double coastPitchAoa, double targetGlideYaw, double rollRate, bool phaseOrBankChanged)
         {
-            if (trace == null || (now < nextLog && c.Phase == lastPhase && c.Engines == lastMask &&
-                c.YoloTrigger == null && c.YoloInhibit == lastYoloInhibit && c.YoloState == lastYoloState)) return;
+            if (now < nextLog && !phaseOrBankChanged && c.YoloTrigger == null &&
+                c.YoloInhibit == lastYoloInhibit && c.YoloState == lastYoloState) return;
             double requestedG = c.Engines == 0 ? 0 : Controller.Norm(c.Up, c.X) / Settings.G0;
             if (c.Engines != 0 && c.UsesTerminalGuidance && s.Running != 0)
                 requestedG = Math.Max(0, c.Up - s.ExternalUpAcceleration) / (Settings.G0 * Math.Max(0.5, targetProjection));
@@ -1956,9 +1990,6 @@ namespace KspRetroLanding
                     e.Engine.independentThrottle ? (e.Engine.independentThrottlePercentage / 100).ToString("F4", Invariant) : "", false,
                     FootprintAtmosphere.Finite(e.ActivatedAt) ? e.ActivatedAt.ToString("F3", Invariant) : ""));
             }
-            lastPhase = c.Phase;
-            if (lastMask >= 0 && c.Engines != lastMask) BankChanges++;
-            lastMask = c.Engines;
             lastYoloInhibit = c.YoloInhibit;
             lastYoloState = c.YoloState;
             nextLog = now + 0.1;
@@ -2034,7 +2065,9 @@ namespace KspRetroLanding
         {
             Mode prior = mode;
             mode = Mode.Off;
-            CloseLandingOutcome(onContact);
+            FinishLandingOutcome(onContact);
+            CloseTelemetryRecording();
+            telemetryRequested = false;
             StopTargeted();
             ResetFootprint();
             controller?.CancelCatalogSearch();
@@ -2070,9 +2103,6 @@ namespace KspRetroLanding
             windowMechJeb = null;
             windowMechJebInhibit = null;
             independentThrottle = false;
-            if (trace != null) { trace.Dispose(); trace = null; }
-            if (engineTrace != null) { engineTrace.Dispose(); engineTrace = null; }
-            CloseFinalDiagnostics();
             state = message;
         }
 

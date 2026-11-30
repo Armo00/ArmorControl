@@ -202,6 +202,10 @@ namespace LandingPoc
             foreach (Group option in terminalGroups)
                 if (option.CenteredSingle && TryBoostbackLimits(option.Mask, flight, out _, out _))
                     centerMask |= option.Mask;
+            var centeredGroups = centerMask == 0
+                ? terminalGroups.Where(group => group.Count > 1 && group.CenteredInstallation)
+                    .OrderBy(group => group, Comparer<Group>.Create(Group.InsideFirst)).ToList()
+                : null;
 
             long finalStarts = 0;
             for (int i = 0; i < specs.Length; i++)
@@ -217,7 +221,9 @@ namespace LandingPoc
                         current.CenteredInstallation.CompareTo(bank.CenteredInstallation);
                     if (centered > 0 || (centered == 0 && CompareGroups(bank, current) >= 0)) continue;
                 }
-                Group inner = null, reserve = null;
+                Group inner = centeredGroups?.Find(option => option.Mask != bank.Mask &&
+                    Subset(option.Mask, bank.Mask) && TryBoostbackLimits(option.Mask, flight, out _, out _));
+                Group reserve = null;
                 foreach (Group option in terminalGroups)
                 {
                     if (inner == null && (centerMask == 0 || (option.Mask & centerMask) == option.Mask) &&

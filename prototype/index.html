@@ -674,8 +674,6 @@
                     <option value="vessel">Selected landed vessel</option>
                   </select>
                 </label>
-<label><span>Boostback downrange offset</span><div class="unit-input"><input data-retro-setting="boostbackDownrangeOffset" type="number" step="any" disabled><b>m</b></div></label>
-<label><span>Landing downrange offset</span><div class="unit-input"><input data-retro-setting="landingDownrangeOffset" type="number" step="any" disabled><b>m</b></div></label>
                 <div id="retroTargetOffsets" class="retro-target-offsets" hidden>
                   <label><span>Vessel east offset</span><div class="unit-input"><input data-retro-setting="vesselTargetEastOffset" type="number" step="any" disabled><b>m</b></div></label>
                   <label><span>Vessel north offset</span><div class="unit-input"><input data-retro-setting="vesselTargetNorthOffset" type="number" step="any" disabled><b>m</b></div></label>
@@ -727,8 +725,11 @@
                 <label><span>Maximum ignition AGL</span><div class="unit-input"><input data-retro-setting="maxIgnitionKm" type="number" min="0" step="any" disabled><b>km</b></div></label>
                 <label><span>Entry burn altitude ASL</span><div class="unit-input"><input data-retro-setting="entryAltitudeKm" type="number" min="0" step="any" disabled><b>km</b></div></label>
                 <label><span>Entry target speed</span><div class="unit-input"><input data-retro-setting="entrySpeed" type="number" min="0" step="any" disabled><b>m/s</b></div></label>
+                <label><span>Boostback downrange offset</span><div class="unit-input"><input data-retro-setting="boostbackDownrangeOffset" type="number" step="any" disabled><b>m</b></div></label>
+                <label><span>Landing downrange offset</span><div class="unit-input"><input data-retro-setting="landingDownrangeOffset" type="number" step="any" disabled><b>m</b></div></label>
                 <label class="check"><input data-retro-setting="optimizeFuel" type="checkbox" disabled><span></span>Optimize fuel</label>
                 <label class="check"><input data-retro-setting="optimizeRecoveryTrajectory" type="checkbox" disabled><span></span>Optimize recovery trajectory</label>
+                <label class="check"><input data-retro-setting="recordTelemetry" type="checkbox" disabled><span></span>Record recovery telemetry</label>
               </div>
               <p class="retro-landing-note" id="retroAoaRangeWarning" role="status" hidden>Default coast AoA must be inside the configured bounds.</p>
               <div class="auto-command-bar">

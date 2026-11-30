@@ -13,7 +13,7 @@ namespace KspRetroLanding
         internal double BoostbackMaxG, EntryMaxG, BoostbackStartAoa, BoostbackFineDistance;
         internal double VesselTargetEastOffset, VesselTargetNorthOffset;
         internal double BoostbackDownrangeOffset, LandingDownrangeOffset;
-        internal bool OptimizeFuel, OptimizeRecoveryTrajectory;
+        internal bool OptimizeFuel, OptimizeRecoveryTrajectory, RecordTelemetry;
 
         internal LandingTuning(Settings settings, double roll)
         {
@@ -36,6 +36,7 @@ namespace KspRetroLanding
             EntrySpeed = settings.EntryBurnSpeed;
             OptimizeFuel = settings.OptimizeFuel;
             OptimizeRecoveryTrajectory = settings.OptimizeRecoveryTrajectory;
+            RecordTelemetry = settings.RecordTelemetry;
         }
 
         internal void Apply(Settings settings, out double roll)
@@ -59,15 +60,16 @@ namespace KspRetroLanding
             settings.EntryBurnSpeed = EntrySpeed;
             settings.OptimizeFuel = OptimizeFuel;
             settings.OptimizeRecoveryTrajectory = OptimizeRecoveryTrajectory;
+            settings.RecordTelemetry = RecordTelemetry;
         }
 
         public bool Equals(LandingTuning other) => SameFlightSettings(other) &&
             VesselTargetEastOffset == other.VesselTargetEastOffset && VesselTargetNorthOffset == other.VesselTargetNorthOffset &&
                 BoostbackDownrangeOffset == other.BoostbackDownrangeOffset &&
-                LandingDownrangeOffset == other.LandingDownrangeOffset;
+                LandingDownrangeOffset == other.LandingDownrangeOffset && RecordTelemetry == other.RecordTelemetry;
 
-        // Offsets are captured when a target is locked. Editing them only
-        // changes future engagements.
+        // Vessel offsets are locked at engagement. Downrange offsets are
+        // tracked separately for each prediction request.
         internal bool SameFlightSettings(LandingTuning other)
         {
             return MaxG == other.MaxG && BoostbackMaxG == other.BoostbackMaxG && EntryMaxG == other.EntryMaxG &&
@@ -163,7 +165,9 @@ namespace KspRetroLanding
                 EntrySpeed = Number(node, "entrySpeed", fallback.EntrySpeed, double.Epsilon),
                 OptimizeFuel = bool.TryParse(node.GetValue("optimizeFuel"), out bool fuel) ? fuel : fallback.OptimizeFuel,
                 OptimizeRecoveryTrajectory = bool.TryParse(node.GetValue("optimizeRecoveryTrajectory"), out bool joint)
-                    ? joint : fallback.OptimizeRecoveryTrajectory
+                    ? joint : fallback.OptimizeRecoveryTrajectory,
+                RecordTelemetry = bool.TryParse(node.GetValue("recordTelemetry"), out bool recordTelemetry)
+                    ? recordTelemetry : fallback.RecordTelemetry
             };
         }
 
@@ -198,6 +202,7 @@ namespace KspRetroLanding
             node.AddValue("entrySpeed", values.EntrySpeed.ToString("R", Invariant));
             node.AddValue("optimizeFuel", values.OptimizeFuel.ToString());
             node.AddValue("optimizeRecoveryTrajectory", values.OptimizeRecoveryTrajectory.ToString());
+            node.AddValue("recordTelemetry", values.RecordTelemetry.ToString());
             return node;
         }
 

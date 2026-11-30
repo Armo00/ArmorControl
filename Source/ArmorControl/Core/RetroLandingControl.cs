@@ -142,6 +142,10 @@ namespace ArmorOverhaul.ArmorControl.Core
             {
                 if (!bool.TryParse(value, out tuning.OptimizeRecoveryTrajectory)) return "Invalid Retro Landing setting.";
             }
+            else if (field == "recordTelemetry")
+            {
+                if (!bool.TryParse(value, out tuning.RecordTelemetry)) return "Invalid Retro Landing setting.";
+            }
             else if (field == "coastPitchMin" && value == "default")
                 tuning.CoastPitchMin = double.NaN;
             else if (field == "coastPitchMax" && value == "default")

@@ -1117,9 +1117,9 @@
     footprintNote.textContent = parts.map(text => window.ArmorI18n?.t(text) || text).join(' ');
     footprintNote.hidden = parts.length === 0;
     for (const field of $$('[data-retro-setting]')) {
-      field.disabled = !live || !tuning;
-      if (document.activeElement === field) continue;
       const actual = tuning?.[field.dataset.retroSetting];
+      field.disabled = !live || !tuning || (field.dataset.retroSetting === 'recordTelemetry' && typeof actual !== 'boolean');
+      if (document.activeElement === field) continue;
       if (field.type === 'checkbox') field.checked = actual === true;
       else field.value = Number.isFinite(actual) ? String(Number(actual.toFixed(8))) : '';
     }

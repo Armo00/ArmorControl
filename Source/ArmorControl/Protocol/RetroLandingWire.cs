@@ -56,6 +56,7 @@ namespace ArmorOverhaul.ArmorControl.Protocol
             Append(json, "entrySpeed", value.Tuning.EntrySpeed);
             Append(json, "optimizeFuel", value.Tuning.OptimizeFuel);
             Append(json, "optimizeRecoveryTrajectory", value.Tuning.OptimizeRecoveryTrajectory);
+            Append(json, "recordTelemetry", value.Tuning.RecordTelemetry);
             json.Append('}');
             if (value.Flight is RetroLandingFlight flight)
             {

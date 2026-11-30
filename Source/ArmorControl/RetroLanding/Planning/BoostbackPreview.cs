@@ -373,12 +373,16 @@ namespace LandingPoc
             if (centerMask != 0) singles = centeredSingles;
             var precisionOrder = usable.OrderBy(g => g, inside).ThenBy(g => g.Count)
                 .ThenBy(g => g.Balance).ThenBy(g => g.Mask).ToArray();
+            var centeredGroups = centerMask == 0
+                ? precisionOrder.Where(g => g.Count > 1 && g.CenteredInstallation).ToArray()
+                : Array.Empty<EngineGroup>();
             foreach (EngineGroup bank in usable.Where(g => centerMask == 0 || (g.Mask & centerMask) != 0)
                 .OrderBy(g => ExpiringStarts(g.Mask)).ThenByDescending(g => Math.Min(cap, g.Max))
                 .ThenByDescending(g => centerMask != 0 && g.CenteredInstallation)
                 .ThenBy(g => g.Count).ThenBy(g => g.Balance).ThenBy(g => g.Mask))
             {
-                EngineGroup inner = singles.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask) ??
+                EngineGroup inner = centeredGroups.FirstOrDefault(g => g.Mask != bank.Mask && (g.Mask & bank.Mask) == g.Mask) ??
+                    singles.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask) ??
                     precisionOrder.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask &&
                         Math.Round(g.RadiusSquared, 4) < Math.Round(bank.RadiusSquared, 4));
                 if (inner == null) continue;

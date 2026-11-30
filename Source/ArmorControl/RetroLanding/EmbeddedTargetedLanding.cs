@@ -78,10 +78,7 @@ namespace KspRetroLanding
             // Increments every time a plan is stored. CorrectionAt cannot tell
             // an initial plan from a recompute that happened in the same frame.
             internal long PlanSequence;
-            // Aim point used by the forecasts: the target shifted along the
-            // vehicle-to-target direction by the configured downrange offset.
-            internal double AimLatitude = double.NaN, AimLongitude = double.NaN;
-            internal double AppliedDownrangeOffset = double.NaN;
+            internal double SearchDownrangeOffset, CorrectionDownrangeOffset;
             // Trajectories' own impact prediction, sampled during boostback so the
             // flight record can compare it with our forecast and our ballistic
             // estimate. Its model differs from ours, so this must be measured.
@@ -222,6 +219,29 @@ namespace KspRetroLanding
             if (targeted == null) return;
             CancelTargetedSearch(targeted);
             targeted = null;
+        }
+
+        private static void UpdateTargetedOffsets(TargetedRecovery active, LandingTuning tuning)
+        {
+            bool boostbackChanged = !active.Tuning.BoostbackDownrangeOffset.Equals(tuning.BoostbackDownrangeOffset);
+            bool landingChanged = !active.Tuning.LandingDownrangeOffset.Equals(tuning.LandingDownrangeOffset);
+            if (!boostbackChanged && !landingChanged) return;
+
+            bool landingSearch = active.Search == TargetedSearch.Glide ||
+                (active.Search == TargetedSearch.None && active.Leg == TargetedLeg.Recovery);
+            if (landingSearch ? landingChanged : boostbackChanged)
+            {
+                CancelTargetedSearch(active);
+                active.NextSearch = 0;
+            }
+            if (boostbackChanged && active.Leg == TargetedLeg.Boostback)
+            {
+                active.Correction = null;
+                active.Cutoff = null;
+                active.CutoffTrend = default;
+                active.CutoffInputs = "";
+            }
+            active.Tuning = tuning;
         }
 
         private void PauseTargeted()
@@ -458,6 +478,7 @@ namespace KspRetroLanding
                 active.GlideCommandAt = double.NegativeInfinity;
                 active.GlideIgnitionAim = default;
             }
+            else UpdateTargetedOffsets(active, tuning);
 
             ReadTargetedSearch(active, flight, now);
             if (active.Leg == TargetedLeg.Recovery)
@@ -559,13 +580,13 @@ namespace KspRetroLanding
                         // fired on entry. Hold it off while Fine is still young.
                         bool fineSettled = !FootprintAtmosphere.Finite(active.FineStartedUt) ||
                             now - active.FineStartedUt >= TargetedLandingGuidance.FineGuardSeconds;
-                                                active.CutoffInputs = estimate == null ? "no_forecast" : string.Format(
-                            System.Globalization.CultureInfo.InvariantCulture, "mag={0:F0};e={1:F0};n={2:F0};ret={3};miss={4:F0};pa={5:F1};ph={6:F0};zc={7};bc={8};ba={9:F1};bmin={10:F1};ao={11:F0}",
+                        active.CutoffInputs = estimate == null ? "no_forecast" : string.Format(
+                            System.Globalization.CultureInfo.InvariantCulture, "mag={0:F0};e={1:F0};n={2:F0};ret={3};miss={4:F0};pa={5:F1};ph={6:F0};zc={7};bc={8};ba={9:F1};bmin={10:F1};ao={11:R}",
                             Math.Sqrt(estimate.MissEast * estimate.MissEast + estimate.MissNorth * estimate.MissNorth),
                             estimate.MissEast, estimate.MissNorth, estimate.ReturnOnly ? 1 : 0, estimate.MissDistance,
                               AeroProbe.Aoa, AeroProbe.Altitude, AeroProbe.ZeroByCeiling,
                               AeroProbe.BelowCalls, AeroProbe.BelowAoa, AeroProbe.BelowMin,
-                              active.AppliedDownrangeOffset);
+                              active.CorrectionDownrangeOffset);
                         string verdict = TargetedLandingGuidance.BoostbackCutoffReason(active.DeliveredMagnitude,
                             fallback == null ? active.Boost.BoostThrustDeltaV : 0, now, estimate,
                             active.CorrectionAt, ref active.CutoffTrend);
@@ -627,7 +648,10 @@ namespace KspRetroLanding
             bool coarse = fallback != null && !HasBoostbackPrediction(correction);
             double remaining = fallback?.Remaining ?? Math.Max(0, active.Boost.DeltaV - active.Delivered);
             if (!controller.TryBoostbackLimits(precision, flight, out double latestMinimum, out double trimMaximum))
+            {
+                active.LastBoostbackRejection = "precision_bank_unavailable";
                 return false;
+            }
             if (active.TrimMeasurement != nextThrust)
             {
                 active.TrimMinimum = latestMinimum;
@@ -649,7 +673,11 @@ namespace KspRetroLanding
             long mask = TargetedLandingGuidance.BoostbackMask(stage, precision, active.Boost.Engines);
             double minimum = active.TrimMinimum, maximum = trimMaximum;
             if (mask != 0 && mask != precision &&
-                !controller.TryBoostbackLimits(mask, flight, out minimum, out maximum)) return false;
+                !controller.TryBoostbackLimits(mask, flight, out minimum, out maximum))
+            {
+                active.LastBoostbackRejection = "main_bank_unavailable";
+                return false;
+            }
             if (previous != stage && stage == BoostbackStage.Fine)
             {
                 active.FineStartedUt = now;
@@ -772,12 +800,13 @@ namespace KspRetroLanding
             active.LastSearchTraces = plan.Footprints;
             if (search == TargetedSearch.Cutoff)
             {
-                if (now - active.CapturedAt <= BoostbackCorrectionLifetime(active.BoostStage))
+                if (active.Leg == TargetedLeg.Boostback && now - active.CapturedAt <= BoostbackCorrectionLifetime(active.BoostStage))
                 {
                     if ((active.Fallback != null || active.Boost.ReturnOnly) && !HasBoostbackPrediction(plan.Correction)) return;
                     active.Correction = plan.Correction;
-            active.PlanSequence++;
+                    active.PlanSequence++;
                     active.CorrectionAt = active.CapturedAt;
+                    active.CorrectionDownrangeOffset = active.SearchDownrangeOffset;
                     active.Cutoff = plan.Correction?.CutNow;
                 }
                 return;
@@ -969,17 +998,19 @@ namespace KspRetroLanding
               double measuredGlideAoa = observedGlideOffsets.Pitch;
             bool poweredSample = glideAttitudeMeasured && Vector3d.Dot(velocity, up) < 0 && Math.Abs(observedGlideOffsets.Pitch) < 60;
               double measuredPoweredAoa = poweredSample ? observedGlideOffsets.Pitch : double.NaN;
+            double latitude = vessel.latitude, longitude = vessel.longitude;
+            double searchOffset = CaptureTargetedSearchAim(active, search, latitude, longitude, active.Body.Radius,
+                out double aimLatitude, out double aimLongitude);
             var input = new BoostbackPreviewInput
             {
                 Flight = flight, Engines = specs, Settings = cfg.Copy(), BackupTorque = BackupTorque(),
                 Radius = active.Body.Radius, RotationRate = RotationRate(active.Body),
-                Latitude = vessel.latitude, Longitude = vessel.longitude,
+                Latitude = latitude, Longitude = longitude,
                 EastSpeed = Vector3d.Dot(east, velocity), NorthSpeed = Vector3d.Dot(north, velocity),
                 BoostbackBodyAxis = new AttitudeVector(Vector3d.Dot(east, frame.up),
                     Vector3d.Dot(north, frame.up), Vector3d.Dot(up, frame.up)),
                 BoostbackTurnRate = TurnDegreesPerSecond * AttitudeGuidance.Degree,
-                WaypointLatitude = FootprintAtmosphere.Finite(active.AimLatitude) ? active.AimLatitude : active.Latitude,
-                WaypointLongitude = FootprintAtmosphere.Finite(active.AimLongitude) ? active.AimLongitude : active.Longitude,
+                WaypointLatitude = aimLatitude, WaypointLongitude = aimLongitude,
                 WaypointHeight = active.Height,
                 PositionTolerance = search == TargetedSearch.Glide
                     ? TargetedLandingGuidance.GlideTolerance(flight.SeaLevelAltitude, active.Height, cfg)
@@ -1013,6 +1044,7 @@ namespace KspRetroLanding
                 PreferredGlideBank = active.Glide?.GlideBank ?? 0
             };
             active.CapturedAt = now;
+            active.SearchDownrangeOffset = searchOffset;
             active.Search = search;
             active.NextSearch = realtime + (float)(search == TargetedSearch.Cutoff
                 ? TargetedLandingGuidance.CorrectionInterval(active.BoostStage) : 1.0);
@@ -1025,6 +1057,22 @@ namespace KspRetroLanding
                 if (planReturn) return BoostbackPreview.PlanReturn(input, token);
                 return BoostbackPreview.Plan(input, token, search == TargetedSearch.Glide);
             }, token);
+        }
+
+        private static double CaptureTargetedSearchAim(TargetedRecovery active, TargetedSearch search,
+            double latitude, double longitude, double radius, out double aimLatitude, out double aimLongitude)
+        {
+            aimLatitude = active.Latitude;
+            aimLongitude = active.Longitude;
+            double offset = search == TargetedSearch.Glide ? active.Tuning.LandingDownrangeOffset : active.Tuning.BoostbackDownrangeOffset;
+            double north = (aimLatitude - latitude) * AttitudeGuidance.Degree * radius;
+            double east = (aimLongitude - longitude) * AttitudeGuidance.Degree * radius * Math.Cos(latitude * AttitudeGuidance.Degree);
+            double span = Math.Sqrt(north * north + east * east);
+            if (!(span > 50) || !FootprintAtmosphere.Finite(offset) || offset == 0) return 0;
+            double scale = offset / span;
+            FootprintGeometry.Destination(active.Latitude, active.Longitude, north * scale, east * scale, radius,
+                out aimLatitude, out aimLongitude);
+            return offset;
         }
 
         private static double RotationRate(CelestialBody body) =>

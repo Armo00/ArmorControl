@@ -90,6 +90,7 @@ namespace LandingPoc
         public double GearCommandAdvanceSeconds;
         public bool OptimizeFuel;
         public bool OptimizeRecoveryTrajectory;
+        public bool RecordTelemetry;
 
         internal Settings Copy() => (Settings)MemberwiseClone();
 
@@ -2560,6 +2561,15 @@ namespace LandingPoc
                 return RecoverCappedFinal(s, fx, fz);
             CompleteCatalog();
             double impact = EmergencyImpactSeconds(s);
+            long established = s.EngineThrustMeasured ? s.EstablishedThrust : s.Running;
+            if (awaitingEmergencyStarts && !Subset(emergencyGroup, established) &&
+                (emergencyGroup & (s.Starting | s.IssuedStarts)) != 0)
+            {
+                Group pending = LiveGroup(emergencyGroup);
+                Flight start = verticalOnly ? EmergencyUprightStart(s) : s;
+                if (pending != null && Eligible(pending, s) && EmergencyThrustLead(pending, start) < impact)
+                    return ContinueEmergencyStarts(s, pending);
+            }
             bool lowSpeed = !emergency && s.Vz >= -EmergencyMinimumDescentSpeed;
             Group best = null;
             Group keep = null;
@@ -2660,18 +2670,31 @@ namespace LandingPoc
             double top = group.Max / s.Mass;
             if (CoastMargin(s, EmergencyThrustLead(group, s), top, 0, cfg.TouchSpeed) < 0)
                 return EmergencyVerticalBrake(s, "establishing", "YOLO: establish maximum vertical thrust");
+            return ContinueEmergencyStarts(s, group);
+        }
+
+        private Command ContinueEmergencyStarts(Flight s, Group group)
+        {
+            yoloState = "establishing";
+            double top = group.Max / s.Mass;
+            if (verticalOnly) return Output(s, group.Mask, 0, top, "YOLO: establish maximum vertical thrust");
             double length = Norm(s.Vx, Math.Max(1, -s.Vz));
             return Output(s, group.Mask, -top * s.Vx / length, top * Math.Max(1, -s.Vz) / length,
                 "YOLO: establish all available thrust");
         }
 
+        private static Flight EmergencyUprightStart(Flight s)
+        {
+            double tolerance = Settings.IgnitionToleranceDegrees * Math.PI / 180;
+            s.AlignmentSeconds = s.UprightAngle > tolerance
+                ? s.TerminalAlignmentSeconds * (1 - tolerance / s.UprightAngle) : 0;
+            return s;
+        }
+
         private Command EmergencyVerticalBrake(Flight s, string state, string reason)
         {
             double impact = EmergencyImpactSeconds(s);
-            Flight uprightStart = s;
-            double tolerance = Settings.IgnitionToleranceDegrees * Math.PI / 180;
-            uprightStart.AlignmentSeconds = s.UprightAngle > tolerance
-                ? s.TerminalAlignmentSeconds * (1 - tolerance / s.UprightAngle) : 0;
+            Flight uprightStart = EmergencyUprightStart(s);
             Group best = null;
             foreach (Group group in groups)
                 if (Eligible(group, s) && (best == null || group.Max > best.Max) &&
