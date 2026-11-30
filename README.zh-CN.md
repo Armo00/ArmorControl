@@ -235,7 +235,7 @@ MechJeb 自动发射、节点执行或自动着陆期间，网页手动油门锁
 
 ## 配置与开发
 
-[KSP 控制服务](RemoteService/README.md)提供游戏启停、组件调用、遥测采集和下载的鉴权接口。反推着陆的当前维护方式和历史试飞结论见[维护说明](docs/landing/MAINTENANCE.zh-CN.md)和 [Agent Board](BOARD.md)。
+[KSP 控制服务](RemoteService/README.md)提供游戏启停、组件调用、遥测采集和下载的鉴权接口。反推着陆的当前维护方式和历史试飞结论见[维护说明](docs/landing/MAINTENANCE.zh-CN.md)。
 
 服务设置位于 `GameData/ArmorControl/settings.cfg`，默认值见 [`settings.example.cfg`](settings.example.cfg)。手动修改前请关闭 KSP。默认端口为 `8765`，监听 `0.0.0.0`，自动启动且不设置访问令牌。配置中的遥测频率是采样目标，不是保证能达到的帧率。
 

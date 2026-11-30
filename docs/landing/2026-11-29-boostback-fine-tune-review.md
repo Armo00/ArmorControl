@@ -26,7 +26,7 @@
 | 预测跳变量漏记 | **部分修复。** 同一坐标连续读到时会保留原差值，避免把一次新预测的差值马上覆盖成零。当前判断依据是坐标相等，所以两份独立预测若落点相同，本次本应为零，却可能沿用上次差值。 | 同一份预测重复读取时保留该快照的差值。不同快照即使落点相同，也应记录本次变化为零。 |
 | KSP 原生面板乱码 | **未修复。** 原生攻角面板仍有 `掳`，实际接地标题仍有 `路`。两处乱码已在已安装 DLL 和本次离线构建的 DLL 字符串中确认。 | KSP 面板分别正确显示 `°` 和 `·`，并复查 2 m 和 200 m 附近的接地偏差单位切换。 |
 
-[CSV 与攻角面板源码](../../Source/ArmorControl/RetroLanding/Upstream/Ksp/KspLanding.cs) · [预测记录源码](../../Source/ArmorControl/RetroLanding/EmbeddedFootprint.cs) · [接地面板源码](../../Source/ArmorControl/RetroLanding/EmbeddedLandingOutcome.cs) · [上次 Agent Board 交接](../../BOARD.md)
+[CSV 与攻角面板源码](../../Source/ArmorControl/RetroLanding/Upstream/Ksp/KspLanding.cs) · [预测记录源码](../../Source/ArmorControl/RetroLanding/EmbeddedFootprint.cs) · [接地面板源码](../../Source/ArmorControl/RetroLanding/EmbeddedLandingOutcome.cs)
 
 ## 版本与验证范围
 

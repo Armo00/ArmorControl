@@ -2,7 +2,6 @@
 
 原始文件已从 KSP_Landing_Assist 复制到 KSP 安装目录下的 BuildArtifacts/ArmorControl/LandingHistory。
 其中 evidence 保留原相对目录和文件名。manifest.json 记录原始证据的 SHA-256。
-BOARD.original.md 保存历史交流板及原始链接。源码仓中保留索引和结论。
 
 ## 2026-11-20-cz10b-far-timing-final
 

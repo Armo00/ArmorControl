@@ -235,7 +235,7 @@ Please [report bugs on GitHub](https://github.com/Armo00/ArmorControl/issues) wi
 
 ## Configuration and development
 
-The optional [KSP control service](RemoteService/README.md) provides an authenticated API for KSP lifecycle, in-game component commands, and telemetry recording and downloads. Retro Landing maintenance and previous flight findings are in the [maintenance notes](docs/landing/MAINTENANCE.zh-CN.md) and [Agent Board](BOARD.md).
+The optional [KSP control service](RemoteService/README.md) provides an authenticated API for KSP lifecycle, in-game component commands, and telemetry recording and downloads. Retro Landing maintenance and previous flight findings are in the [maintenance notes](docs/landing/MAINTENANCE.zh-CN.md).
 
 Server settings are in `GameData/ArmorControl/settings.cfg`; see [`settings.example.cfg`](settings.example.cfg) for defaults. Stop KSP before editing manually. Defaults include port `8765`, binding to `0.0.0.0`, automatic startup, and no access token. Configured telemetry rates are sampling targets, not guaranteed frame rates.
 
