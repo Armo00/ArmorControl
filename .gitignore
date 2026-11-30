@@ -21,3 +21,6 @@ settings.cfg
 /Tools/
 /Tests/
 /BuildTools/
+
+# Original flight telemetry and its manifests are archived outside Git.
+/evidence/landing/
