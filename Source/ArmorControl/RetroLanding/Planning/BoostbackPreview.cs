@@ -366,23 +366,18 @@ namespace LandingPoc
             var inside = Comparer<EngineGroup>.Create(EngineGroup.InsideFirst);
             var singles = usable.Where(g => g.Count == 1).OrderBy(Controller.MinimumRunningThrust)
                 .ThenBy(g => g, inside).ThenBy(g => g.Balance).ThenBy(g => g.Mask).ToArray();
-            var centeredSingles = singles.Where(g => g.CenteredSingle).ToArray();
-            long centerMask = centeredSingles.Aggregate(0L, (mask, g) => mask | g.Mask);
-            // Initial and Fine share the precision engine. Keep a usable center
-            // engine in the main bank so it can remain lit across both transitions.
-            if (centerMask != 0) singles = centeredSingles;
+            var preferred = EngineGroup.PreferredBoostbackPrecision(usable);
             var precisionOrder = usable.OrderBy(g => g, inside).ThenBy(g => g.Count)
                 .ThenBy(g => g.Balance).ThenBy(g => g.Mask).ToArray();
-            var centeredGroups = centerMask == 0
-                ? precisionOrder.Where(g => g.Count > 1 && g.CenteredInstallation).ToArray()
-                : Array.Empty<EngineGroup>();
-            foreach (EngineGroup bank in usable.Where(g => centerMask == 0 || (g.Mask & centerMask) != 0)
+            foreach (EngineGroup bank in usable
                 .OrderBy(g => ExpiringStarts(g.Mask)).ThenByDescending(g => Math.Min(cap, g.Max))
-                .ThenByDescending(g => centerMask != 0 && g.CenteredInstallation)
+                .ThenByDescending(g => preferred.Length != 0 && g.CenteredInstallation)
                 .ThenBy(g => g.Count).ThenBy(g => g.Balance).ThenBy(g => g.Mask))
             {
-                EngineGroup inner = centeredGroups.FirstOrDefault(g => g.Mask != bank.Mask && (g.Mask & bank.Mask) == g.Mask) ??
-                    singles.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask) ??
+                // Keep the preferred precision group in the same plan so it stays lit across both transitions.
+                EngineGroup inner = preferred.Length != 0
+                    ? preferred.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask)
+                    : singles.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask) ??
                     precisionOrder.FirstOrDefault(g => (g.Mask & bank.Mask) == g.Mask &&
                         Math.Round(g.RadiusSquared, 4) < Math.Round(bank.RadiusSquared, 4));
                 if (inner == null) continue;

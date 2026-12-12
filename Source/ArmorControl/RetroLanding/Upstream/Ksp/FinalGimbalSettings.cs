@@ -7,7 +7,7 @@ namespace KspRetroLanding
     internal struct FinalGimbalSettings
     {
         private readonly float range, xp, xn, yp, yn, response;
-        private readonly bool useResponse;
+        private readonly bool useResponse, rollEnabled;
 
         internal FinalGimbalSettings(ModuleGimbal gimbal)
         {
@@ -18,13 +18,16 @@ namespace KspRetroLanding
             yn = gimbal.gimbalRangeYN;
             response = gimbal.gimbalResponseSpeed;
             useResponse = gimbal.useGimbalResponseSpeed;
+            rollEnabled = gimbal.enableRoll;
         }
 
-        internal float Apply(ModuleGimbal gimbal, double demand)
+        internal float Apply(ModuleGimbal gimbal, double demand, double angleBudget)
         {
             float maxRange = Envelope(xp, xn, yp, yn, range);
-            float fraction = Mathf.Min((float)(0.45 + 0.35 * demand), (float)(3 + 4 * demand) / Mathf.Max(0.001f, maxRange));
+            float fraction = Mathf.Min(RangeFraction(maxRange, demand),
+                (float)angleBudget / Mathf.Max(0.001f, maxRange * gimbal.gimbalLimiter / 100));
             SetRanges(gimbal, fraction);
+            gimbal.enableRoll = false;
             float responseLimit = (float)(4 + 4 * demand);
             gimbal.useGimbalResponseSpeed = true;
             gimbal.gimbalResponseSpeed = useResponse && response > 0 ? Mathf.Min(response, responseLimit) : responseLimit;
@@ -36,7 +39,13 @@ namespace KspRetroLanding
             SetRanges(gimbal, 1);
             gimbal.useGimbalResponseSpeed = useResponse;
             gimbal.gimbalResponseSpeed = response;
+            gimbal.enableRoll = rollEnabled;
         }
+
+        internal void SaveOriginalRoll(ConfigNode node) => node.SetValue("enableRoll", rollEnabled.ToString(), false);
+
+        internal static float RangeFraction(float range, double demand) =>
+            Mathf.Min((float)(0.45 + 0.35 * demand), (float)(3 + 4 * demand) / Mathf.Max(0.001f, range));
 
         internal static float Envelope(float xp, float xn, float yp, float yn, float fallback)
         {

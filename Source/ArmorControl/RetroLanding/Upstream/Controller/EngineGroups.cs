@@ -49,6 +49,9 @@ namespace LandingPoc
         internal bool HasGimbal, ContainsUnusableEngine, QuantifiedControl;
         internal Torque MinimumMoment, MaximumMoment, MinimumAuthority, MaximumAuthority;
         internal Torque MinimumForce, MaximumForce;
+        private Torque terminalAuthority;
+        private double terminalRange;
+        private bool terminalAuthorityMeasured;
 
         internal EngineGroup Add(Engine engine, EngineMount mount, long bit)
         {
@@ -62,6 +65,9 @@ namespace LandingPoc
                 MaximumMoment = MaximumMoment + engine.Moment * engine.Max,
                 MinimumAuthority = MinimumAuthority + engine.Authority * engine.Min,
                 MaximumAuthority = MaximumAuthority + engine.Authority * engine.Max,
+                terminalAuthority = terminalAuthority + engine.TerminalAuthority * engine.Max,
+                terminalRange = Math.Max(terminalRange, engine.TerminalRange),
+                terminalAuthorityMeasured = terminalAuthorityMeasured || engine.TerminalAuthorityMeasured,
                 MinimumForce = MinimumForce + engine.Axis * engine.Min,
                 MaximumForce = MaximumForce + engine.Axis * engine.Max,
                 HasGimbal = HasGimbal || engine.Gimbal,
@@ -100,6 +106,17 @@ namespace LandingPoc
                 Controller.Norm(force.X, force.Z) <= force.Y * Math.Tan(aimTolerance);
         }
 
+        internal bool CanTrimFinal(double force, double angleBudget, Torque backup)
+        {
+            if (!terminalAuthorityMeasured || !(force > 0) || !(Max > 0)) return true;
+            // The stock bank balance check uses the full range. Preserve its margin at the Final range.
+            double throttle = Max > Min ? Math.Max(0, Math.Min(1, (force - Min) / (Max - Min))) : 1;
+            Torque moment = MinimumMoment * (1 - throttle) + MaximumMoment * throttle;
+            double rangeFraction = terminalRange > 0 ? Math.Min(1, angleBudget / terminalRange) : 1;
+            Torque available = terminalAuthority * (force / Max * rangeFraction) + backup;
+            return moment.FractionOf(available, 0.02 * force) <= 0.8;
+        }
+
         internal static int InsideFirst(EngineGroup a, EngineGroup b)
         {
             int outer = Math.Round(a.RadiusSquared, 4).CompareTo(Math.Round(b.RadiusSquared, 4));
@@ -120,6 +137,20 @@ namespace LandingPoc
                 double tolerance = EngineGroups.MountingTolerance + 0.015 * Math.Sqrt(RadiusSquared);
                 return InstallationOffsetSquared <= tolerance * tolerance;
             }
+        }
+
+        internal static EngineGroup[] PreferredBoostbackPrecision(IEnumerable<EngineGroup> usable)
+        {
+            var centered = usable.Where(group => group.hasMeasuredMount && group.CenteredInstallation).ToArray();
+            var singles = centered.Where(group => group.CenteredSingle).OrderBy(Controller.MinimumRunningThrust)
+                .ThenBy(group => group.Balance).ThenBy(group => group.Mask).ToArray();
+            if (singles.Length != 0 || centered.Length == 0) return singles;
+
+            // A vessel can have a balanced inner ring without a nozzle on the axis.
+            double innerRadius = centered.Min(group => Math.Round(group.RadiusSquared, 4));
+            return centered.Where(group => Math.Round(group.RadiusSquared, 4) == innerRadius)
+                .OrderBy(group => group, Comparer<EngineGroup>.Create(InsideFirst))
+                .ThenBy(group => group.Count).ThenBy(group => group.Balance).ThenBy(group => group.Mask).ToArray();
         }
 
         internal static int CompareBalance(EngineGroup a, EngineGroup b)
@@ -178,6 +209,10 @@ namespace LandingPoc
                 if (engines[i].HasMount && mounts[i].RingSquared <= MountingTolerance * MountingTolerance)
                     center |= bit;
             }
+            if (center == 0)
+                center = slots.GroupBy(i => mounts[i].RingSquared).OrderBy(ring => ring.Key)
+                    .Select(ring => ring.Aggregate(0L, (mask, i) => mask | (1L << i)))
+                    .FirstOrDefault(mask => MakeGroup(mask).CenteredInstallation);
             foreach (int i in slots)
             {
                 long opposite = RotationOrbit(slots, i, 2, -1, 0);
@@ -299,6 +334,8 @@ namespace LandingPoc
                 // size of symmetric bank without enumerating all unions.
                 AddOrbitUnions(result, included, orbits.OrderByDescending(g => g.Max));
                 AddOrbitUnions(result, included, orbits.OrderBy(g => g.Min));
+                if (orbits.Any(g => g.RadiusSquared != orbits[0].RadiusSquared))
+                    AddOrbitUnions(result, included, orbits.OrderBy(g => g, Comparer<EngineGroup>.Create(EngineGroup.InsideFirst)));
             }
         }
 

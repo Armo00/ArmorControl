@@ -259,7 +259,7 @@ namespace LandingPoc
             double entryAltitude = previousEntryAltitude;
             string entryExit = entryExitReason;
             int relightLimit = relightBankLimit;
-            bool committed = CappedFinalCommitted, relightUsed = usedAlignmentRelight;
+            bool committed = CappedFinalCommitted, relightUsed = usedAlignmentRelight, correctionLocked = WaypointCorrectionLocked;
             double entryTilt = EntryTiltDegrees;
             var masks = new long[cachedMasks.Count];
             cachedMasks.CopyTo(masks);
@@ -287,6 +287,7 @@ namespace LandingPoc
                     relightShutdownMask = shutdownMask,
                     relightBankLimit = relightLimit,
                     usedAlignmentRelight = relightUsed,
+                    WaypointCorrectionLocked = correctionLocked,
                     footprintSimulation = true,
                     EntryTiltDegrees = entryTilt
                 };
@@ -539,8 +540,8 @@ namespace LandingPoc
                     desiredX = force * Math.Sin(direction);
                     desiredUp = force * Math.Cos(direction);
                     var baseline = new AttitudeVector(desiredX * headingX, desiredX * headingY, 0);
-                    var corrected = PoweredWaypointSteering.AddCorrection(command.Phase, baseline, correction, desiredUp,
-                        ceiling, horizontal, FinalTimeToContact(s, cfg));
+                    var corrected = PoweredWaypointSteering.AddCorrection(command, baseline, correction, desiredUp,
+                        ceiling, horizontal, FinalTimeToContact(s, cfg), new AttitudeVector(headingX, headingY, 0));
                     desiredCross = -headingY * corrected.X + headingX * corrected.Y;
                     desiredX = headingX * corrected.X + headingY * corrected.Y;
                 }

@@ -65,6 +65,7 @@ namespace KspRetroLanding
             active.BoostDeadline = now + align + controller.BoostbackSpoolSeconds(main, flight) +
                 active.Boost.BurnSeconds + Math.Max(1, cfg.AttitudeResponseSeconds);
             active.Leg = TargetedLeg.Boostback;
+            active.CutoffReason = null;
             active.NextBoostbackRetry = float.PositiveInfinity;
             return true;
         }

@@ -135,7 +135,7 @@ namespace KspRetroLanding
             {
                 Ut = now, Latitude = vessel.latitude, Longitude = vessel.longitude,
                 MissDistance = double.NaN, MissEast = double.NaN, MissNorth = double.NaN,
-                Settling = vessel.Splashed ? "splash" : supportWheels.Count > 0 ? "settling" : "contact"
+                Settling = vessel.Splashed ? "splash" : "settling"
             };
             if (targeted != null && targeted.Body == vessel.mainBody)
             {
@@ -166,16 +166,26 @@ namespace KspRetroLanding
                         "unpowered_status,unpowered_lat_deg,unpowered_lon_deg,unpowered_along_m,powered_status,powered_lat_deg,powered_lon_deg,powered_along_m," +
                         "contact_ut,contact_lat_deg,contact_lon_deg,actual_miss_m,actual_east_m,actual_north_m,actual_along_m," +
                         "attitude_pitch_command,attitude_roll_command,attitude_yaw_command,applied_roll_input," +
-                        "settle_limit_speed_mps,settle_limit_angular_dps,settle_limit_tilt_deg,settle_angular_dps,settle_speed_mps");
+                        "part_count,horizontal_speed_mps,surface_pose_x,surface_pose_y,surface_pose_z,surface_pose_w," +
+                        "stable_window_s,stable_window_satisfied,upright_observation_satisfied,rcs_enabled,applied_pitch_input,applied_yaw_input," +
+                        "actual_main_thrust_kn");
                 }
                 var grounded = supportWheels.FindAll(wheel => wheel != null && wheel.isGrounded);
                 var result = LastLandingFor(vessel);
                 var approach = landingApproach;
                 var rb = vessel.rootPart?.rb;
                 Vector3d up = (vessel.CoMD - vessel.mainBody.position).normalized;
+                Vector3d velocity = vessel.srf_velocity;
+                double vertical = Vector3d.Dot(velocity, up);
+                Quaternion pose = SurfaceTouchdownPose();
+                double mainThrust = 0;
+                foreach (var binding in engines)
+                    if (binding.Engine != null) mainThrust += binding.Engine.finalThrust;
+                foreach (var binding in unmanagedEngines)
+                    if (binding.Engine != null) mainThrust += binding.Engine.finalThrust;
                 landingOutcomeLog.WriteLine(string.Join(",",
                     Number(now), eventName, vessel.situation.ToString(), vessel.Landed.ToString(), vessel.Splashed.ToString(), result?.Settling ?? "",
-                    Number(vessel.srf_velocity.magnitude), Number(Vector3d.Dot(vessel.srf_velocity, up)),
+                    Number(velocity.magnitude), Number(vertical),
                     Number(rb == null ? double.NaN : rb.angularVelocity.magnitude / AttitudeGuidance.Degree),
                     Number(rb == null ? double.NaN : Vector3.Dot(rb.angularVelocity, frame.up) / AttitudeGuidance.Degree),
                     Number(Vector3.Angle(frame.up, (Vector3)up)), grounded.Count.ToString(Invariant),
@@ -190,9 +200,11 @@ namespace KspRetroLanding
                     Number(result?.Ut), Number(result?.Latitude), Number(result?.Longitude), Number(result?.MissDistance),
                     Number(result?.MissEast), Number(result?.MissNorth), Number(result == null ? double.NaN : AlongOffset(approach, result.Latitude, result.Longitude)),
                     Number(rotationInput.x), Number(rotationInput.y), Number(rotationInput.z), Number(vessel.ctrlState?.roll),
-                    "0.5", (0.1 / AttitudeGuidance.Degree).ToString("F2", Invariant), "30.00",
-                    Number(rb == null ? double.NaN : rb.angularVelocity.magnitude / AttitudeGuidance.Degree),
-                    Number(vessel.srf_velocity.magnitude)));
+                    vessel.parts.Count.ToString(Invariant), Number((velocity - vertical * up).magnitude),
+                    Number(pose.x), Number(pose.y), Number(pose.z), Number(pose.w),
+                    Number(touchdownStability.ConsecutiveSeconds), touchdownStability.WindowSatisfied.ToString(),
+                    touchdownStability.UprightSatisfied.ToString(), RcsEnabled.ToString(),
+                    Number(vessel.ctrlState?.pitch), Number(vessel.ctrlState?.yaw), Number(mainThrust)));
                 landingOutcomeLog.Flush();
             }
             catch (Exception error)

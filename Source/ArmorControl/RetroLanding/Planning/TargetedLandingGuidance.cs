@@ -196,22 +196,6 @@ namespace LandingPoc
         // ground track; it should not turn into a vertical burn.
         internal const double BoostbackUpShare = 0.2;
 
-        internal static bool ReleaseTouchdownAttitude(int supports, double speedSquared, double upright) =>
-            supports >= 3 && speedSquared < 0.25 && upright >= Math.Cos(12 * AttitudeGuidance.Degree);
-
-        internal static bool IsLandingSettled(bool landed, bool splashed, int supports, double speedSquared,
-            double angularSpeedSquared, double upright)
-        {
-            // The angular gate was 0.0025 rad^2/s^2 (2.86 deg/s). On the
-            // 2026-11-28 22:34 flight the stage was down on four legs, level to
-            // 0.07 deg and drifting at 0.16 m/s, but still winding down at
-            // 3.9 deg/s, so a physically settled landing reported "unsettled".
-            // 0.01 rad^2/s^2 is 5.7 deg/s; the speed, support and tilt gates
-            // are unchanged.
-            return !splashed && (landed || supports >= 3) && speedSquared < 0.25 && angularSpeedSquared < 0.01 &&
-                upright >= Math.Cos(30 * AttitudeGuidance.Degree);
-        }
-
         internal static long BoostbackMask(BoostbackStage stage, long precision, long full) =>
             stage == BoostbackStage.Aligning ? 0 : stage == BoostbackStage.Full ? full : precision;
 

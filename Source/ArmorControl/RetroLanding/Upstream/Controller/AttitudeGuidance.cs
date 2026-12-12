@@ -124,18 +124,33 @@ namespace LandingPoc
             return (upInPlane.Length < 1e-4 ? north.InPlane(retrograde) : upInPlane).Unit;
         }
 
+        private const double FinalNeutralSpeed = 0.5;
+
         internal static double FinalLateralDemand(double speed)
         {
-            return Math.Max(0, Math.Min(1, (speed - 0.5) / 7.5));
+            return Math.Max(0, Math.Min(1, (speed - FinalNeutralSpeed) / 7.5));
+        }
+
+        internal static double FinalTvcAngle(double speed, double acceleration, double responseSeconds)
+        {
+            if (!(acceleration > 0 && responseSeconds > 0)) return 90;
+            // Budget TVC by the lateral speed its deflection can produce during one response interval.
+            // Allow more authority when measured horizontal motion needs braking.
+            double sideSpeed = FinalNeutralSpeed + speed * FinalLateralDemand(speed);
+            return Math.Asin(Math.Min(1, sideSpeed / (responseSeconds * acceleration))) / Degree;
         }
 
         internal static double FinalTiltDegrees(double demand, double timeToContact)
         {
             // Reach the touchdown cone early enough for the hull to follow.
             double timeToLevel = Math.Max(0, timeToContact - 0.5);
-            // Small velocity reversals should not send the hull into another
-            // large correction while it is still unwinding the last turn.
-            double brakingDemand = Math.Max(0, Math.Min(1, (demand - 0.2) / 0.55));
+            // Use the time available to brake residual motion before it gets
+            // trapped in the narrow leveling cone. The lowest speeds still
+            // unload toward the existing 1.5-degree limit.
+            double levelingDemand = Math.Max(0, Math.Min(1, (demand - 0.2) / 0.55));
+            double earlyDemand = Math.Max(0, Math.Min(1, demand / 0.75));
+            double brakeWeight = Math.Min(1, 2 * timeToLevel);
+            double brakingDemand = levelingDemand + brakeWeight * (earlyDemand - levelingDemand);
             double speedLimit = 1.5 + 18.5 * brakingDemand * brakingDemand * (3 - 2 * brakingDemand);
             return Math.Min(speedLimit, Math.Min(8 + 12 * demand, 2.5 + 0.6 * FinalAimRateDegrees(demand) * timeToLevel));
         }

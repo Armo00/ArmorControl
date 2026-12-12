@@ -1103,9 +1103,10 @@
       no_plan: 'Touchdown estimate unavailable for the current descent.',
       horizon: 'Touchdown is outside the estimate window.',
       hard_contact: 'The estimate predicts a fast contact.',
-      settling: 'Stabilizing on the landing legs.',
+      settling: 'Checking landing stability.',
       stable: 'Landing stable.',
       unsettled: 'Touchdown detected, but the vessel did not settle.',
+      damaged: 'The vessel lost parts at or after touchdown.',
       splash: 'Water contact confirmed.',
       interrupted: 'Stabilization interrupted.'
     };

@@ -278,17 +278,18 @@ namespace KspRetroLanding
         }
 
         private TargetedRecovery PoweredWaypoint(Command command) =>
-            targeted != null && targeted.Body == vessel.mainBody && targeted.Leg == TargetedLeg.Recovery &&
-            !targeted.StandardFallback && !command.Emergency && (command.Phase == Phase.Main || command.Phase == Phase.Final)
+            PoweredWaypointSteering.AllowsCorrection(command) && targeted != null && targeted.Body == vessel.mainBody &&
+            targeted.Leg == TargetedLeg.Recovery && !targeted.StandardFallback
                 ? targeted : null;
 
         private Vector3d CorrectPoweredWaypoint(Command command, Flight flight, Vector3d requested,
             Vector3d up, double remaining, double now, out double thrustAcceleration)
         {
             thrustAcceleration = 0;
+            poweredTrimAppliedEast = poweredTrimAppliedNorth = 0;
             if (footprintTarget == null || footprintTarget != PoweredWaypoint(command) ||
                 footprintPhase != command.Phase || footprintBank != command.Engines ||
-                command.Engines == 0 || (flight.EstablishedThrust & command.Engines) != command.Engines ||
+                (flight.EstablishedThrust & command.Engines) != command.Engines ||
                 footprintCorrection.Length < 1e-6 || now - footprintCorrectionAt > 1.4)
                 return requested;
             double max = 0;
@@ -297,9 +298,10 @@ namespace KspRetroLanding
             double vertical = Vector3d.Dot(requested, up);
             TargetedBasis(up, out Vector3d east, out Vector3d north);
             Vector3d correction = east * footprintCorrection.X + north * footprintCorrection.Y;
-            Vector3d corrected = WorldDirection(PoweredWaypointSteering.AddCorrection(command.Phase,
+            Vector3d corrected = WorldDirection(PoweredWaypointSteering.AddCorrection(command,
                 AttitudeCoordinates(requested - vertical * up), AttitudeCoordinates(correction), vertical,
-                Math.Min(cfg.MaxG * Settings.G0, max / flight.Mass), flight.SurfaceHorizontalSpeed ?? flight.Vx, remaining));
+                Math.Min(cfg.MaxG * Settings.G0, max / flight.Mass), flight.SurfaceHorizontalSpeed ?? flight.Vx, remaining,
+                AttitudeCoordinates(horizontal)));
             Vector3d result = corrected + vertical * up;
             Vector3d appliedShift = result - requested;
             poweredTrimAppliedEast = Vector3d.Dot(appliedShift, east) / AttitudeGuidance.Degree;

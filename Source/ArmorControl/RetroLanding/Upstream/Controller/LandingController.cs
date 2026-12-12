@@ -15,6 +15,9 @@ namespace LandingPoc
         internal readonly Torque Moment, Authority, Axis;
         internal readonly bool QuantifiedControl, HasMount;
         internal readonly double SpecificImpulse;
+        internal Torque TerminalAuthority;
+        internal double TerminalRange;
+        internal bool TerminalAuthorityMeasured;
 
         public Engine(double x, double y, double min, double max, int ignitions, double spoolSeconds,
                       bool stopAllowed = true, bool gimbal = true)
@@ -24,7 +27,12 @@ namespace LandingPoc
 
         internal Engine WithIgnitions(int remaining) =>
             new Engine(X, Y, Min, Max, remaining, SpoolSeconds, StopAllowed, Gimbal, Moment, Authority,
-                QuantifiedControl ? (Torque?)Axis : null, SpecificImpulse, HasMount);
+                QuantifiedControl ? (Torque?)Axis : null, SpecificImpulse, HasMount)
+            {
+                TerminalAuthority = TerminalAuthority,
+                TerminalRange = TerminalRange,
+                TerminalAuthorityMeasured = TerminalAuthorityMeasured
+            };
 
         internal Engine(double x, double y, double min, double max, int ignitions, double spoolSeconds,
                         bool stopAllowed, bool gimbal, Torque moment, Torque authority, Torque? axis = null,
@@ -135,6 +143,7 @@ namespace LandingPoc
         internal AeroCoastForecast AeroForecast;
         internal double AeroForecastAge;
         public double ExternalLateralAcceleration, ExternalUpAcceleration;
+        internal double TouchdownHeightReserve;
         public long Running, Starting, Restartable, Unsettled;
         public double AlignmentSeconds, UllageSeconds;
         public bool Contact, GearCommanded, SolidBurnActive;
@@ -161,6 +170,10 @@ namespace LandingPoc
         internal string YoloState;
         internal bool YoloTerminalGuidance;
         internal bool UsesTerminalGuidance { get { return Phase == Phase.Final || YoloTerminalGuidance; } }
+        internal bool SelectsSingleEngine => Engines != 0 && (Engines & (Engines - 1)) == 0;
+        internal bool WaypointCorrectionLocked;
+        internal double? MainLateralBrakingFloor;
+        internal double? MainWaypointHandoffWeight;
         public double CappedPlanMargin, PlannedTerminalSeconds;
         public double PlannedJoinHeight, PlannedJoinSpeed;
         internal double PlannedJoinMass, PlannedFinalThrottle;
@@ -244,6 +257,7 @@ namespace LandingPoc
         private string yoloInhibit;
         private string yoloState;
         private bool yoloTerminalGuidance;
+        internal bool WaypointCorrectionLocked { get; set; }
         private const double EmergencyMinimumDescentSpeed = 10;
         private double cappedPlanMargin;
         private double propellantShortfall;
@@ -254,9 +268,9 @@ namespace LandingPoc
         internal const double MainHandoffHorizontalRatio = 0.15;
         private const double TerminalTiltTangent = 0.2;
         private const double MainSideTrimRadians = 20 * Math.PI / 180;
-        private static readonly double[] TerminalDurationFactors = { 1, 0.75, 1.25, 0.5, 1.5, 1.75, 2 };
+        // Probe the requested duration first, then deviations in ascending order.
+        private static readonly double[] TerminalDurationFactors = { 1, 0.875, 1.125, 0.75, 1.25, 0.625, 1.375, 0.5, 1.5, 1.75, 2 };
         private static readonly double[] AlternativeTerminalThrottle = { 0.25, 0.75, 0.125, 0.875 };
-        private static readonly double[] FuelDurationFactors = { 0.65, 0.8, 1, 1.2 };
         private static readonly double[] FuelTerminalThrottles = { 0.5, 0.75, 0.875 };
         private const double FuelComparisonLookahead = 4;
 
@@ -286,7 +300,11 @@ namespace LandingPoc
             RefreshThrust(engines, backup);
         }
 
-        internal Engine[] CaptureEngineMeasurements() => (Engine[])specs.Clone();
+        internal Engine[] CaptureEngineMeasurements(out Torque backup)
+        {
+            backup = backupTorque;
+            return (Engine[])specs.Clone();
+        }
 
         internal bool CanUseBoostbackBank(long mask, Flight flight, out double acceleration)
         {
@@ -307,6 +325,19 @@ namespace LandingPoc
         }
 
         internal double BoostbackSpoolSeconds(long mask, Flight flight) => EngineStartDelay(mask, flight);
+
+        internal string DescribeBoostbackBank(long mask, Flight flight)
+        {
+            Group bank = catalogBuilder.MakeGroup(mask);
+            bool geometryValid = bank.Evaluate(backupTorque);
+            Torque authority = bank.MaximumAuthority + backupTorque;
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                "mask={0} geometry={1} positive_thrust={2} balance={3:F3} pitch_authority={4:F2} yaw_authority={5:F2} " +
+                "min_axial={6:F2}/{7:F2} max_axial={8:F2}/{9:F2} eligible={10} fixed={11} start_delay={12:F3} " +
+                "min_kn={13:F2} capped_kn={14:F2}", mask, geometryValid, !bank.ContainsUnusableEngine, bank.Balance,
+                authority.X, authority.Z, bank.MinimumForce.Y, bank.Min, bank.MaximumForce.Y, bank.Max, Eligible(bank, flight),
+                mask & fixedEngines, EngineStartDelay(mask, flight), MinimumRunningThrust(bank), Limit(bank, flight, true, Phase.Boostback));
+        }
 
         internal void ObserveBoostbackAltitude(double altitude)
         {
@@ -489,8 +520,13 @@ namespace LandingPoc
         private bool TerminalSegmentFits(Group group, double startMass, double acceleration, double seconds)
         {
             return acceleration * startMass <= Math.Min(group.Max, cfg.MaxG * Settings.G0 * startMass) &&
-                   acceleration * MassAfter(startMass, acceleration, seconds, group) >= group.Min;
+                   acceleration * MassAfter(startMass, acceleration, seconds, group) >= group.Min &&
+                   TerminalBankCanTrim(group, startMass, acceleration);
         }
+
+        private bool TerminalBankCanTrim(Group group, double mass, double acceleration) =>
+            group.CanTrimFinal(acceleration * mass,
+                AttitudeGuidance.FinalTvcAngle(0, acceleration, cfg.AttitudeResponseSeconds), backupTorque);
 
         private Plan FindPlan(Flight s, long activeMainMask = 0,
                               double planningThrottle = Settings.InitialPlanningThrottle, bool igniteNow = false, List<Group> choices = null)
@@ -500,38 +536,31 @@ namespace LandingPoc
             Plan best = new Plan();
             bool alreadyPowered = activeMainMask != 0;
             if (alreadyPowered) planningThrottle = 1;
-            int smallestCount = int.MaxValue;
-            double strongest = 0;
+            bool viableBank = false;
             foreach (Group group in choices ?? groups)
-                if (Eligible(group, s) && (!alreadyPowered || Subset(group.Mask, s.Running)) &&
-                    PlanningLimit(group, s, planningThrottle) > s.Mass * cfg.Gravity && group.Min <= Limit(group, s, true))
-                {
-                    smallestCount = Math.Min(smallestCount, group.Count);
-                    strongest = Math.Max(strongest, PlanningLimit(group, s, planningThrottle));
-                }
-            if (smallestCount == int.MaxValue) return best;
+            {
+                if (!Eligible(group, s) || (alreadyPowered && !Subset(group.Mask, s.Running)) ||
+                    PlanningLimit(group, s, planningThrottle) <= s.Mass * cfg.Gravity || group.Min > Limit(group, s, true))
+                    continue;
+                viableBank = true;
+                break;
+            }
+            if (!viableBank) return best;
             foreach (double factor in TerminalDurationFactors)
             {
-                int maxCount = best.Final == null ? int.MaxValue : best.Final.Count;
                 double seconds = cfg.PrecisionSeconds * factor;
-                Plan candidate = FindPlan(s, activeMainMask, seconds, maxCount, 0.5, planningThrottle, igniteNow, choices: choices);
+                Plan candidate = FindPlan(s, activeMainMask, seconds, int.MaxValue, 0.5, planningThrottle, igniteNow, choices: choices);
                 if (candidate.Main == null && (alreadyPowered || factor == 1))
                 {
                     foreach (double throttle in AlternativeTerminalThrottle)
                     {
-                        candidate = FindPlan(s, activeMainMask, seconds, maxCount, throttle, planningThrottle, igniteNow, choices: choices);
+                        candidate = FindPlan(s, activeMainMask, seconds, int.MaxValue, throttle, planningThrottle, igniteNow, choices: choices);
                         if (candidate.Main != null) break;
                     }
                 }
                 if (candidate.Main == null) continue;
-                int preference = best.Main == null ? -1 : ComparePlanGroups(candidate, best);
-                if (preference < 0 ||
-                    (preference == 0 && candidate.Wait > best.Wait + 0.004 &&
-                     PlanningLimit(candidate.Main, s, planningThrottle) > PlanningLimit(best.Main, s, planningThrottle)))
-                    best = candidate;
-                if (best.Final.Count == smallestCount &&
-                    (alreadyPowered || PlanningLimit(best.Main, s, planningThrottle) >= strongest))
-                    break;
+                best = candidate;
+                break;
             }
             if (alreadyPowered && best.Main == null)
             {
@@ -573,17 +602,13 @@ namespace LandingPoc
         private Plan FindLowerFuelPlan(Flight s, Plan baseline, double planningThrottle)
         {
             Plan best = baseline;
-            foreach (double factor in FuelDurationFactors)
+            foreach (double throttle in FuelTerminalThrottles)
             {
-                double seconds = baseline.TerminalSeconds * factor;
-                foreach (double throttle in FuelTerminalThrottles)
-                {
-                    Plan candidate = FindPlan(s, 0, seconds, baseline.Final.Count, throttle, planningThrottle, false,
-                        baseline.Main.Mask, baseline.Final.Mask);
-                    if (candidate.Main == null || candidate.Propellant >= best.Propellant ||
-                        !FuelStartFits(s, candidate)) continue;
-                    best = candidate;
-                }
+                Plan candidate = FindPlan(s, 0, baseline.TerminalSeconds, baseline.Final.Count, throttle,
+                    planningThrottle, false, baseline.Main.Mask, baseline.Final.Mask);
+                if (candidate.Main == null || candidate.Propellant >= best.Propellant ||
+                    !FuelStartFits(s, candidate)) continue;
+                best = candidate;
             }
             // Ignore changes smaller than half a percent of predicted burn
             // fuel, where small sensor changes could switch the plan back.
@@ -1152,6 +1177,7 @@ namespace LandingPoc
 
         private Plan ScheduleRelight(Flight s, Group group, double x, double up, double apex, double latest, double delay)
         {
+            if (!TerminalBankCanTrim(group, s.Mass, Norm(x, up))) return new Plan();
             double turn = RelightAlignment(s, x, up);
             // A stationary hull can begin steering while there is time to
             // observe its response. Tick still requires the measured gate.
@@ -1267,6 +1293,8 @@ namespace LandingPoc
                 lift *= (1 - Math.Exp(-horizon)) / horizon;
             }
             up -= lift;
+            if (reducingEngines && s.AttitudeRateMeasured && s.Running != 0)
+                up = LeadMainVertical(up, s.VerticalThrustAcceleration, duration, cfg.AttitudeResponseSeconds);
             if (useRetrograde && up > 0 && cfg.AttitudeResponseSeconds > 0)
             {
                 // Favor surface retrograde while preserving vertical authority
@@ -1280,20 +1308,21 @@ namespace LandingPoc
                 x += Math.Max(-velocityAllowance, Math.Min(velocityAllowance, correction));
                 if (reducingEngines && s.AttitudeRateMeasured && s.Running != 0)
                 {
-                    // The actual axis takes time to unload lateral thrust.
-                    // Reserve that impulse before the velocity crosses zero.
-                    double response = cfg.AttitudeResponseSeconds;
-                    double horizon = 1.5 * response;
-                    double carry = response * (1 - Math.Exp(-horizon / response));
                     double direction = Math.Sign(s.Vx);
-                    double currentNet = direction * (s.LateralThrustAcceleration + s.ExternalLateralAcceleration);
-                    double residual = Math.Abs(s.Vx) + Math.Min(0, currentNet) * carry;
-                    double lateralLimit = Math.Max(0, residual) / (horizon - carry);
-                    double net = direction * (x + s.ExternalLateralAcceleration);
-                    x = direction * Math.Max(net, -lateralLimit) - s.ExternalLateralAcceleration;
+                    x = direction == 0 ? -s.ExternalLateralAcceleration :
+                        direction * Math.Max(direction * x, MainLateralBrakingFloor(s, direction));
                 }
             }
             return up > 0;
+        }
+
+        internal static double LeadMainVertical(double required, double measured, double duration, double response)
+        {
+            if (!(measured > 0 && measured < required && duration > 0 && response > 0)) return required;
+            // The current bank must meet the planned vertical speed before handing off.
+            // Include remaining response lag while keeping short replans numerically bounded.
+            double carry = Math.Min(duration / 2, response * (1 - Math.Exp(-duration / response)));
+            return required + (required - measured) * carry / (duration - carry);
         }
 
         private Command AlignForMain(Flight s, long mask, string reason)
@@ -1310,12 +1339,8 @@ namespace LandingPoc
         private bool FinalVector(Flight s, out double x, out double up)
         {
             double down = -s.Vz;
-            double closingSpeeds = Math.Max(cfg.TouchSpeed, down + cfg.TouchSpeed);
-            // The last correction should still use the measured clearance.
-            // Bound the division by one physics sample of travel.
             double seconds = FinalTimeToContact(s, cfg);
-            double height = 0.5 * seconds * closingSpeeds;
-            up = cfg.Gravity + (down * down - cfg.TouchSpeed * cfg.TouchSpeed) / (2 * height);
+            up = FinalVerticalAcceleration(s, cfg);
             double turn = Math.Min(seconds * 0.5, s.TerminalAlignmentSeconds);
             double controlTime = seconds - turn;
             double residual = s.Vx + 0.5 * s.LateralThrustDirection * Math.Max(0, up) * turn;
@@ -1351,6 +1376,20 @@ namespace LandingPoc
         internal static double FinalTimeToContact(Flight s, Settings settings) =>
             Math.Max(settings.SampleSeconds, 2 * s.Height / Math.Max(settings.TouchSpeed, -s.Vz + settings.TouchSpeed));
 
+        internal static double FinalVerticalAcceleration(Flight s, Settings settings)
+        {
+            double down = -s.Vz;
+            double height = s.Height;
+            if (s.TouchdownHeightReserve > 0 && down > settings.TouchSpeed)
+            {
+                // Brake above first possible support. Bound the correction through the last quarter of a stroke.
+                height = Math.Min(height, Math.Max(s.TouchdownHeightReserve / 4, height - s.TouchdownHeightReserve));
+            }
+            double sampleDistance = Math.Max(settings.TouchSpeed, down + settings.TouchSpeed) * settings.SampleSeconds / 2;
+            return settings.Gravity + (down * down - settings.TouchSpeed * settings.TouchSpeed) /
+                (2 * Math.Max(sampleDistance, height));
+        }
+
         private double LeadFinalLateral(Flight s, Group group, double x, double up)
         {
             if (emergency || !s.AttitudeRateMeasured || cfg.AttitudeResponseSeconds <= 0 || s.Vz >= 0 ||
@@ -1385,9 +1424,13 @@ namespace LandingPoc
                 double turning = Math.Min(remaining, timeToVertical);
                 carry = Math.Min(carry, turning * (1 - 0.5 * turning / timeToVertical));
             }
-            double departure = direction * (s.LateralThrustAcceleration + s.ExternalLateralAcceleration) - alignedSide;
             double transient = Math.Min(remaining, Math.Min(0.25, s.LateralVelocityLookahead));
-            double residual = speed + alignedSide * carry + departure * transient;
+            double measuredSide = direction * (s.LateralThrustAcceleration + s.ExternalLateralAcceleration);
+            double predictedImpulse = alignedSide * (carry - transient) + measuredSide * transient;
+            // When the measured net force is still adding lateral speed,
+            // do not relax the brake based on the hull angle alone.
+            if (measuredSide >= 0) predictedImpulse = Math.Max(0, predictedImpulse);
+            double residual = speed + predictedImpulse;
             double requested = -Math.Max(0, residual - 0.1) / brakingTime;
             double nozzle = Math.Max(-availableSide, Math.Min(0, requested - direction * s.ExternalLateralAcceleration));
             return direction * nozzle + s.ExternalLateralAcceleration;
@@ -1401,7 +1444,6 @@ namespace LandingPoc
         private Group SelectFinalGroup(Flight s, bool capped, double x, double up, int maxCount, long preferredMask)
         {
             Group best = null;
-            bool bestHover = false;
             double needed = Norm(x, up) * s.Mass;
             double remaining = TravelTime(s, 0, cfg.TouchSpeed);
             double requiredTilt = Math.Atan2(Math.Abs(x), up);
@@ -1414,19 +1456,15 @@ namespace LandingPoc
                 if (group.Count > maxCount || !Subset(group.Mask, s.Running) || !Eligible(group, s)) continue;
                 double limit = Limit(group, s, capped);
                 double projected = up * s.Mass / Math.Max(0.5, Math.Cos(projectedTilt));
-                if (group.Min > needed || Math.Max(needed, projected) > limit || up <= cfg.Gravity) continue;
+                double force = Math.Max(needed, projected);
+                if (group.Min > needed || force > limit || up <= cfg.Gravity || !TerminalBankCanTrim(group, s.Mass, force / s.Mass))
+                    continue;
                 if (capped && group.Min > up * MassAfter(s.Mass, Norm(x, up), remaining))
                     continue;
                 if (group.Mask == preferredMask) return group;
-                bool hover = group.Min <= cfg.Gravity * s.Mass && cfg.Gravity * s.Mass <= limit;
-                int placement = best != null && best.Count == group.Count ? Group.InsideFirst(group, best) : 0;
-                if (best == null || placement < 0 || (placement == 0 && ((hover && !bestHover) ||
-                    (hover == bestHover && CompareGroups(group, best) <= 0 &&
-                     (group.Count != best.Count || group.Min < best.Min)))))
-                {
+                int preference = best == null ? -1 : CompareGroups(group, best);
+                if (preference < 0 || (preference == 0 && group.Min < best.Min))
                     best = group;
-                    bestHover = hover;
-                }
             }
             return best;
         }
@@ -1544,20 +1582,22 @@ namespace LandingPoc
             {
                 if (Math.Abs(coarse.TerminalSeconds - cfg.PrecisionSeconds) <= cfg.SampleSeconds)
                     return coarse;
-                Plan requested = FineMainPlan(s, running, cfg.PrecisionSeconds, false);
-                return requested.Main != null ? requested : coarse;
+                return FindFineMainTrajectory(s, running, false, coarse);
             }
 
             return FindFineMainTrajectory(s, running, false);
         }
 
-        private Plan FindFineMainTrajectory(Flight s, Group running, bool fadeLift)
+        private Plan FindFineMainTrajectory(Flight s, Group running, bool fadeLift, Plan fallback = default)
         {
             // Refine the sampled terminal force interval only after losing
             // the current burn. Keep the running engines while solving.
             foreach (double factor in TerminalDurationFactors)
             {
-                Plan candidate = FineMainPlan(s, running, cfg.PrecisionSeconds * factor, fadeLift);
+                double seconds = cfg.PrecisionSeconds * factor;
+                if (fallback.Main != null && Math.Abs(seconds - cfg.PrecisionSeconds) >=
+                    Math.Abs(fallback.TerminalSeconds - cfg.PrecisionSeconds)) return fallback;
+                Plan candidate = FineMainPlan(s, running, seconds, fadeLift);
                 if (candidate.Main != null) return candidate;
             }
             // A feasible burn can fall between the normal duration probes.
@@ -1727,7 +1767,8 @@ namespace LandingPoc
                 s.CrossThrustAcceleration);
             if (measured > 0.1) projection = Math.Min(projection, s.VerticalThrustAcceleration / measured);
             double available = Limit(group, s, capped) / s.Mass * projection + s.ExternalUpAcceleration;
-            return neededUp <= available;
+            double requiredThrust = Math.Max(0, neededUp - s.ExternalUpAcceleration) / Math.Max(0.5, projection);
+            return neededUp <= available && TerminalBankCanTrim(group, s.Mass, requiredThrust);
         }
 
         private bool TryTerminalThrust(Flight s, Group running, ref double x, double up, bool capped = true)
@@ -1735,14 +1776,15 @@ namespace LandingPoc
             double ceiling = Limit(running, s, capped) / s.Mass;
             double axial = Math.Max(0, up - s.ExternalUpAcceleration);
             double lateral = Math.Min(0, x - s.ExternalLateralAcceleration);
-            if (Norm(lateral, axial) <= 1.005 * ceiling) return true;
+            double request = Norm(lateral, axial);
+            if (request <= 1.005 * ceiling) return TerminalBankCanTrim(running, s.Mass, request);
             if (axial >= ceiling) return false;
             double availableSide = Math.Sqrt(ceiling * ceiling - axial * axial);
             double netBraking = availableSide - s.ExternalLateralAcceleration;
             double remaining = TravelTime(s, 0, cfg.TouchSpeed);
             if (s.Vx > Math.Max(0, netBraking) * remaining + HorizontalTolerance) return false;
             x = Math.Min(0, s.ExternalLateralAcceleration - availableSide);
-            return true;
+            return TerminalBankCanTrim(running, s.Mass, ceiling);
         }
 
         private bool TryReduceFinalFloor(Flight s, Group running, double side, double up, out Command command)
@@ -1847,14 +1889,16 @@ namespace LandingPoc
 
             double ceiling = Limit(live, s, true) / s.Mass;
             double axial = Math.Max(0, up - s.ExternalUpAcceleration);
-            if (axial > 1.005 * ceiling && !cfg.IgnitionAltitudeBlocked(s.Height))
+            bool canTrim = TerminalBankCanTrim(live, s.Mass, Norm(x - s.ExternalLateralAcceleration, axial));
+            if ((axial > 1.005 * ceiling || !canTrim) && !cfg.IgnitionAltitudeBlocked(s.Height))
             {
                 Group reinforced = DirectCappedGroup(s, EmergencyImpactSeconds(s), out _, out _, live.Mask);
                 if (reinforced != null)
                 {
                     plan.RelightX = x;
                     plan.RelightUp = Math.Max(0.01, up);
-                    return BeginFinal(s, reinforced, x, plan.RelightUp, "final, max throttle insufficient, add capped thrust");
+                    return BeginFinal(s, reinforced, x, plan.RelightUp, canTrim
+                        ? "final, max throttle insufficient, add capped thrust" : "final, add thrust to maintain attitude control");
                 }
             }
             double side = Math.Sqrt(Math.Max(0, ceiling * ceiling - axial * axial));
@@ -1912,6 +1956,7 @@ namespace LandingPoc
                 if (ceiling < floor) return false;
                 double projection = Math.Max(0.5, Math.Min(Math.Cos(angle), Math.Cos(target)));
                 double request = Math.Max(floor, Math.Min(ceiling, nozzleUp / projection));
+                if (!TerminalBankCanTrim(group, s.Mass, request)) return false;
                 thrust += (request - thrust) * Math.Min(1, step / 0.16);
                 // Carry the measured nozzle / hull mismatch through the
                 // response interval, including thrust out of the flight plane.
@@ -1949,6 +1994,8 @@ namespace LandingPoc
                                      double x, double up, string reason)
         {
             x = PreserveMainSideThrust(s, x, up);
+            double? floor = MainBankBrakingFloor(s, selected);
+            if (floor.HasValue) x = Math.Max(x, floor.Value);
             if (terminal != null && cfg.AttitudeResponseSeconds > 0 &&
                 !TerminalWindowSurvives(s, terminal.Count, x, up))
                 return BeginFinal(s, terminal, fx, fz, "handoff before losing the terminal window");
@@ -1957,6 +2004,26 @@ namespace LandingPoc
 
         private static bool MainHandoffLateralReady(Flight s) =>
             s.Vz < 0 && (s.SurfaceHorizontalSpeed ?? Math.Abs(s.Vx)) <= -s.Vz * MainHandoffHorizontalRatio;
+
+        private double MainLateralBrakingFloor(Flight s, double direction)
+        {
+            // Count the impulse the currently deflected nozzles will still deliver while they unload.
+            double response = cfg.AttitudeResponseSeconds;
+            double horizon = 1.5 * response;
+            double carry = response * (1 - Math.Exp(-horizon / response));
+            double external = direction * s.ExternalLateralAcceleration;
+            double currentNet = direction * s.LateralThrustAcceleration + external;
+            double remainingSpeed = Math.Abs(s.Vx) + Math.Min(0, currentNet) * carry;
+            return -Math.Max(0, remainingSpeed) / (horizon - carry) - external;
+        }
+
+        private double? MainBankBrakingFloor(Flight s, long engines)
+        {
+            if (phase != Phase.Main || emergency || cfg.AttitudeResponseSeconds <= 0 || !s.AttitudeRateMeasured ||
+                s.Vx < 0 || engines == 0 || !Subset(engines, s.Running) || plan.Final == null || engines == plan.Final.Mask)
+                return null;
+            return MainLateralBrakingFloor(s, 1);
+        }
 
         private bool TryBrakeLaterallyBeforeHandoff(Flight s, Group main, Group terminal, out double x, out double up)
         {
@@ -1996,8 +2063,7 @@ namespace LandingPoc
 
         private bool TerminalWindowSurvives(Flight s, int terminalCount, double x, double up)
         {
-            // Predict one response interval under the currently requested
-            // main burn, starting from the achieved thrust and body attitude.
+            // Predict one response interval under the currently requested main burn.
             double delay = Math.Min(cfg.AttitudeResponseSeconds, TravelTime(s, 0, cfg.TouchSpeed) / 4);
             double measured = Norm(s.LateralThrustAcceleration, s.VerticalThrustAcceleration);
             if (delay <= cfg.SampleSeconds || measured <= 0) return true;
@@ -2093,6 +2159,8 @@ namespace LandingPoc
 
         private Command Output(Flight s, long engines, double x, double up, string reason)
         {
+            double? mainLateralBrakingFloor = MainBankBrakingFloor(s, engines);
+            if (mainLateralBrakingFloor.HasValue) x = Math.Max(x, mainLateralBrakingFloor.Value);
             double accel = Norm(x, up);
             double cap = cfg.ThrustLimitFor(phase) * Settings.G0;
             // Powered Final passes a net braking vector to the flight adapter,
@@ -2109,9 +2177,16 @@ namespace LandingPoc
             bool relighting = plan.RelightUp > 0 && (phase == Phase.Recoast || phase == Phase.Final);
             double alignment = Subset(planned, s.Running) ? 0 :
                 relighting ? RelightAlignment(s, plan.RelightX, plan.RelightUp) : s.AlignmentSeconds;
-            return new Command { Phase = phase, Engines = engines, X = x, Up = up, Reason = reason,
+            double? waypointHandoffWeight = null;
+            if (phase == Phase.Main && plan.Main?.Mask == engines && plan.Final?.Count == 1 &&
+                cfg.AttitudeResponseSeconds > 0)
+                waypointHandoffWeight = PoweredWaypointSteering.HandoffWeight(
+                    TravelTime(s, plan.JoinHeight, plan.JoinSpeed), cfg.AttitudeResponseSeconds);
+            var command = new Command { Phase = phase, Engines = engines, X = x, Up = up, Reason = reason,
                 IgnitionLead = EngineStartDelay(planned, s) + alignment, IgnitionAlignmentSeconds = alignment,
                 Emergency = emergency, VerticalOnly = verticalOnly,
+                MainLateralBrakingFloor = mainLateralBrakingFloor,
+                MainWaypointHandoffWeight = waypointHandoffWeight,
                 YoloTrigger = yoloTrigger, YoloInhibit = yoloInhibit, YoloState = yoloState,
                 YoloTerminalGuidance = yoloTerminalGuidance,
                 CappedPlanMargin = cappedPlanMargin, PlannedTerminalSeconds = plan.TerminalSeconds,
@@ -2122,6 +2197,10 @@ namespace LandingPoc
                 PropellantShortfallKg = double.IsPositiveInfinity(propellantShortfall) ? 0 : propellantShortfall * 1000,
                 FuelPlanSelected = plan.FuelOptimized,
                 DeployGear = !s.Contact && !s.SolidBurnActive && !s.GearCommanded && CanDeployGear(s) };
+            // A safety relight must not restore waypoint steering after the terminal handoff.
+            WaypointCorrectionLocked |= command.UsesTerminalGuidance && command.SelectsSingleEngine;
+            command.WaypointCorrectionLocked = WaypointCorrectionLocked;
+            return command;
         }
 
         private void ResetUnpowered(Phase next)
@@ -2540,7 +2619,7 @@ namespace LandingPoc
                 double accel = Norm(side, vertical);
                 double seconds = TravelTime(atThrust, 0, cfg.TouchSpeed);
                 double remainingMass = MassAfter(s.Mass, accel, seconds, group);
-                if (accel * s.Mass > Limit(group, s, true) ||
+                if (accel * s.Mass > Limit(group, s, true) || !TerminalBankCanTrim(group, s.Mass, accel) ||
                     accel * remainingMass < group.Min || !FitsPropellant(s, group, s.Mass - remainingMass)) continue;
                 if (lead == 0 && !TerminalVerticalAuthority(s, group, vertical + s.ExternalUpAcceleration))
                     continue;

@@ -15,13 +15,16 @@ namespace KspRetroLanding
         private enum Mode { Off, Observe, Control }
         private struct GroundReading
         {
-            public double SeaLevelHeight, Distance, HullOffset, WheelOffset, RawDistance, FootClearance;
+            public double SeaLevelHeight, Distance, HullOffset, WheelOffset, RawDistance, FootClearance, EarlySupportClearance;
+            public double NearestLandFootClearance, FarthestLandFootClearance;
             public int ActiveSupports, FootRayHits;
             public bool WaterSurface;
             public Collider Collider, RawCollider;
             public double BottomOffset => Math.Min(HullOffset, WheelOffset);
             public double HullClearance => Distance + HullOffset;
             public double Clearance => Math.Max(0.05, Math.Min(HullClearance, FootClearance));
+            public double TouchdownHeightReserve => WaterSurface
+                ? 0 : Math.Max(0, Math.Min(HullClearance, FootClearance) - EarlySupportClearance);
         }
         private readonly Settings cfg = new Settings
         {
@@ -59,7 +62,9 @@ namespace KspRetroLanding
         private double previousSampleTime, coastDragRate, coastTurnRate;
         private double lastTurnRate, measuredTurnAcceleration;
         private double nextSiteSurvey, siteLatitude, siteLongitude, siteAltitude, siteDistance;
-        private double settleDeadline, supportedSince;
+        private double settleDeadline;
+        private readonly TouchdownStability touchdownStability = new TouchdownStability();
+        private readonly HashSet<uint> touchdownParts = new HashSet<uint>();
         private bool hasLandingSite;
         private Vector3d previousSurfaceVelocity, previousThrustAcceleration, externalAcceleration;
         private long lastMask = -1;
@@ -101,7 +106,7 @@ namespace KspRetroLanding
         private bool previousRetrogradeRcs;
         private float finalGimbalLimit;
         private string state = "Idle";
-        private bool previousSas, ullaging, suspendedForWarp, uiHidden;
+        private bool previousSas, entryEnabledRcs, poweredLandingEnabledRcs, touchdownEnabledRcs, ullaging, suspendedForWarp, uiHidden;
         private bool independentThrottle, masterThrottleOwned;
         private Vector3 rotationInput;
         private VesselAutopilot.AutopilotMode previousAutopilot;
@@ -406,6 +411,8 @@ namespace KspRetroLanding
                 frame = vessel.ReferenceTransform;
                 partCount = vessel.parts.Count;
                 settleDeadline = 0;
+                touchdownStability.Reset();
+                touchdownParts.Clear();
                 engines.Clear();
                 unmanagedEngines.Clear();
                 gearModules.Clear();
@@ -465,6 +472,7 @@ namespace KspRetroLanding
         private void ResetGuidance()
         {
             bool cappedFinalCommitted = controller != null && controller.CappedFinalCommitted;
+            bool waypointCorrectionLocked = controller != null && controller.WaypointCorrectionLocked;
             ResetFootprint();
             controller?.CancelCatalogSearch();
             ResetFinalGimbals();
@@ -487,11 +495,13 @@ namespace KspRetroLanding
             lastPhase = Phase.Coast;
             lastMask = -1;
             nextLog = 0;
-            nextThrust = Planetarium.GetUniversalTime() + 0.5;
+            // The first plan must see the physics-frame measurements after control is attached.
+            nextThrust = Planetarium.GetUniversalTime();
             Engine[] specs = MeasureSpecs();
             controller = new Controller(specs, cfg, BackupTorque(), ReadEditorFamilies(specs), backgroundCatalog: true)
             {
-                CappedFinalCommitted = cappedFinalCommitted
+                CappedFinalCommitted = cappedFinalCommitted,
+                WaypointCorrectionLocked = waypointCorrectionLocked
             };
         }
 
@@ -525,6 +535,20 @@ namespace KspRetroLanding
         }
 
         private bool RcsEnabled { get { return vessel.ActionGroups[KSPActionGroup.RCS]; } }
+
+        private bool EnableTemporaryRcs()
+        {
+            if (RcsEnabled || !torqueModules.Exists(module => module is ModuleRCS && module.isEnabled && module.moduleIsEnabled))
+                return false;
+            vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, true);
+            return RcsEnabled;
+        }
+
+        private void ReleaseEntryRcs()
+        {
+            if (entryEnabledRcs && vessel != null) vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, false);
+            entryEnabledRcs = false;
+        }
 
         private static bool RailsWarpActive
         {
@@ -587,8 +611,18 @@ namespace KspRetroLanding
                     SuspendForWarp();
                     return;
                 }
+                if (mode == Mode.Control && vessel.loaded && (settleDeadline > 0
+                    ? !RetainsTouchdownParts()
+                    : vessel.LandedOrSplashed && vessel.parts.Count < partCount))
+                {
+                    double now = Planetarium.GetUniversalTime();
+                    if (settleDeadline <= 0) RecordTouchdown(now);
+                    SetLandingOutcome("damaged", now);
+                    StopMode("The vessel lost parts at or after touchdown.", true);
+                    return;
+                }
                 if (!vessel.loaded || partCount != vessel.parts.Count || frame != vessel.ReferenceTransform ||
-                    (mode == Mode.Control && !vessel.IsControllable))
+                    (mode == Mode.Control && settleDeadline <= 0 && !vessel.IsControllable))
                 {
                     StopMode("Vessel, control point, topology or physics changed. Engage again.", false);
                     return;
@@ -625,6 +659,8 @@ namespace KspRetroLanding
         {
             if (suspendedForWarp) return;
             suspendedForWarp = true;
+            ReleaseEntryRcs();
+            if (settleDeadline > 0) touchdownStability.Reset();
             ResetManualAttitude();
             PauseTargeted();
             ResetFootprint();
@@ -647,6 +683,9 @@ namespace KspRetroLanding
         {
             return current == Phase.Coast || (current == Phase.Recoast && ignitionBlocked);
         }
+
+        private static bool IsLandingBurn(Phase phase) =>
+            phase == Phase.Main || phase == Phase.Final || phase == Phase.Yolo;
 
         private void Step()
         {
@@ -697,6 +736,7 @@ namespace KspRetroLanding
             foreach (ModuleWheelBase wheel in supportWheels)
                 if (wheel != null && wheel.isGrounded) supports++;
             var flight = new Flight { Height = ground.Clearance, Vx = lateralError.magnitude, Vz = vz,
+                TouchdownHeightReserve = ground.TouchdownHeightReserve,
                 UniversalTime = now,
                 SurfaceHorizontalSpeed = lateral.magnitude,
                 SeaLevelAltitude = ground.SeaLevelHeight, SurfaceSpeed = velocity.magnitude,
@@ -742,7 +782,7 @@ namespace KspRetroLanding
                     {
                         if (mode == Mode.Control) e.Cancel(false);
                     }
-                    else if (now > e.StartDeadline)
+                    else if (e.IgnitionTimedOut(now))
                     {
                         e.Faulted = true;
                         if (mode == Mode.Control) e.Cancel(true);
@@ -843,10 +883,24 @@ namespace KspRetroLanding
             DecisionReason = command.Reason;
             if (lastPhase == Phase.EntryBurn && command.Phase != Phase.EntryBurn)
             {
+                ReleaseEntryRcs();
                 coastDragRate = 0;
                 externalAcceleration = Vector3d.zero;
                 previousSampleTime = double.NaN;
                 farCoast = new FarCoastPrediction();
+            }
+            if (mode == Mode.Control && IsLandingBurn(command.Phase) && command.Engines != 0 &&
+                (!IsLandingBurn(lastPhase) || lastMask == 0))
+            {
+                // Have attitude authority available before a smaller bank takes over.
+                poweredLandingEnabledRcs |= EnableTemporaryRcs();
+                if (poweredLandingEnabledRcs) nextThrust = now;
+            }
+            else if (poweredLandingEnabledRcs && !IsLandingBurn(command.Phase) && command.Phase != Phase.Landed)
+            {
+                vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, false);
+                poweredLandingEnabledRcs = false;
+                nextThrust = now;
             }
             Vector3d requested = command.X * horizontal + command.Up * up;
             double timeToContact = Controller.FinalTimeToContact(flight, cfg);
@@ -913,15 +967,25 @@ namespace KspRetroLanding
                 double rateDegrees = flight.MeasuredTurnRate / AttitudeGuidance.Degree;
                 double errorDegrees = finalSteering ? Vector3.Angle(frame.up, finalSettledAim) : 0;
                 double arrestDemand = Math.Min(1, Math.Max(rateDegrees / 8, errorDegrees / 5));
-                LimitFinalGimbals(command.Engines | flight.Starting, Math.Max(finalDemand, arrestDemand));
+                double selectedThrust = 0;
+                for (int i = 0; i < engines.Count; i++)
+                {
+                    if ((command.Engines & (1L << i)) != 0)
+                        selectedThrust += engines[i].Engine.finalThrust;
+                }
+                double nozzleAcceleration = Math.Max(selectedThrust / flight.Mass, requested.magnitude);
+                double angleBudget = AttitudeGuidance.FinalTvcAngle(lateral.magnitude, nozzleAcceleration, cfg.AttitudeResponseSeconds);
+                LimitFinalGimbals(command.Engines | flight.Starting, Math.Max(finalDemand, arrestDemand), angleBudget);
             }
             else
                 ResetFinalGimbals();
             AttitudeVector aim = AttitudeCoordinates(pointing);
             bool glideAttitude = directCoast && command.Phase == Phase.Coast && !targeted.StandardFallback;
-            AttitudeVector rollForward = attitude.RollForward(aim, localUp, north, rollDegrees, cfg.SampleSeconds);
+            AttitudeVector rollForward = inFinal ? AttitudeCoordinates(-frame.forward) :
+                attitude.RollForward(aim, localUp, north, rollDegrees, cfg.SampleSeconds);
             // KSP's pilot-facing dorsal axis is minus the reference transform's forward axis.
-            double rollError = AttitudeGuidance.RollError(AttitudeCoordinates(frame.up), AttitudeCoordinates(-frame.forward), aim, rollForward);
+            double rollError = inFinal ? 0 :
+                AttitudeGuidance.RollError(AttitudeCoordinates(frame.up), AttitudeCoordinates(-frame.forward), aim, rollForward);
             double targetProjection = Vector3d.Dot(pointing, up);
             double error = Vector3.Angle(frame.up, (Vector3)pointing);
             // A cold main group can light along the braking direction and
@@ -1033,10 +1097,10 @@ namespace KspRetroLanding
                 WriteFinalDiagnostics(now, flight, command, ground, supports, velocity, thrustVector,
                     rawPointing, pointing, WorldDirection(rollForward), rollError, finalSteering, finalDemand, finalAimRate);
             if (mode == Mode.Control && command.Phase == Phase.Landed)
-                BeginTouchdown(now);
+                BeginTouchdown(now, supports, upright);
         }
 
-        private void LimitFinalGimbals(long selected, double demand)
+        private void LimitFinalGimbals(long selected, double demand, double angleBudget)
         {
             finalGimbalLimit = 0;
             foreach (PartModule module in torqueModules)
@@ -1063,7 +1127,7 @@ namespace KspRetroLanding
                 }
                 if (!finalGimbals.TryGetValue(gimbal, out FinalGimbalSettings original))
                     finalGimbals.Add(gimbal, original = new FinalGimbalSettings(gimbal));
-                finalGimbalLimit = Mathf.Max(finalGimbalLimit, original.Apply(gimbal, demand));
+                finalGimbalLimit = Mathf.Max(finalGimbalLimit, original.Apply(gimbal, demand, angleBudget));
             }
         }
 
@@ -1087,15 +1151,21 @@ namespace KspRetroLanding
         private static Vector3d WorldDirection(AttitudeVector v) { return new Vector3d(v.X, v.Y, v.Z); }
 
 
-        private void BeginTouchdown(double now)
+        private void BeginTouchdown(double now, int supports, double upright)
         {
+            foreach (Part part in vessel.parts)
+                if (part != null) touchdownParts.Add(part.flightID);
+            touchdownStability.Begin(now);
+            touchdownStability.Observe(now, SurfaceTouchdownPose(),
+                supports > 0 || (supportWheels.Count == 0 && vessel.Landed), upright);
             RecordTouchdown(now);
-            if (vessel.Splashed || supportWheels.Count == 0)
+            if (vessel.Splashed)
             {
                 StopMode("Contact confirmed. Throttle released.", true);
                 return;
             }
             throttle = 0;
+            rotationInput = Vector3.zero;
             ApplyIndependentThrottle(0);
             ReleaseMasterThrottle();
             ullaging = false;
@@ -1104,10 +1174,21 @@ namespace KspRetroLanding
             ReleaseLandingThrottle();
             ResetFinalGimbals();
             vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, false);
-            settleDeadline = now + 12;
-            supportedSince = double.NaN;
-            state = "Contact confirmed. Stabilizing on the landing legs.";
+            touchdownEnabledRcs = EnableTemporaryRcs();
+            settleDeadline = now + TouchdownStability.ObservationSeconds;
+            state = "Contact confirmed. Checking landing stability.";
         }
+
+        private bool RetainsTouchdownParts()
+        {
+            if (vessel.parts.Count != touchdownParts.Count) return false;
+            foreach (Part part in vessel.parts)
+                if (part == null || !touchdownParts.Contains(part.flightID)) return false;
+            return true;
+        }
+
+        private Quaternion SurfaceTouchdownPose() =>
+            Quaternion.Inverse(vessel.mainBody.transform.rotation) * frame.rotation;
 
         private void SettleOnLegs()
         {
@@ -1122,31 +1203,24 @@ namespace KspRetroLanding
             int supported = 0;
             foreach (ModuleWheelBase wheel in supportWheels)
                 if (wheel != null && wheel.isGrounded) supported++;
-            Rigidbody root = vessel.rootPart.rb;
-            double speedSquared = vessel.srf_velocity.sqrMagnitude;
             double upright = Vector3.Dot(frame.up, up);
-            // Let firmly planted legs absorb the remaining motion. Keep active
-            // attitude assistance while a leg is still seeking the surface.
-            rotationInput = TargetedLandingGuidance.ReleaseTouchdownAttitude(supported, speedSquared, upright)
-                ? Vector3.zero : TrackAttitude(up, 0, 0, true, now: now);
-            bool settled = TargetedLandingGuidance.IsLandingSettled(vessel.Landed, vessel.Splashed, supported,
-                speedSquared, root == null ? double.PositiveInfinity : root.angularVelocity.sqrMagnitude, upright);
+            bool stockSupport = supportWheels.Count == 0 && vessel.Landed;
+            touchdownStability.Observe(Math.Min(now, settleDeadline), SurfaceTouchdownPose(), supported > 0 || stockSupport, upright);
+            // Keep damping and leveling while the suspension takes the load.
+            // Roll uses only the authority left after the tip-over axes.
+            rotationInput = vessel.IsControllable ? TrackAttitude(up, 0, 0, true, now: now) : Vector3.zero;
+            rotationInput.y = (float)AttitudeGuidance.LimitRollForPointing(rotationInput.x, rotationInput.y, rotationInput.z);
             if (now >= nextSettlingLog)
             {
                 nextSettlingLog = now + 0.1;
                 WriteLandingOutcome("settling", now);
             }
-            if (!settled) supportedSince = double.NaN;
-            else if (double.IsNaN(supportedSince)) supportedSince = now;
-            if (now - supportedSince >= 2)
+            if (now >= settleDeadline)
             {
-                SetLandingOutcome("stable", now);
-                StopMode("Landing stable. Throttle released.", true);
-            }
-            else if (now >= settleDeadline)
-            {
-                SetLandingOutcome("unsettled", now);
-                StopMode("Touchdown detected, but the vessel did not settle.", true);
+                bool stable = touchdownStability.WindowSatisfied || touchdownStability.UprightSatisfied;
+                SetLandingOutcome(stable ? "stable" : "unsettled", now);
+                StopMode(stable ? "Landing stable. Throttle released." :
+                    "Touchdown detected, but the vessel did not settle.", true);
             }
         }
 
@@ -1162,7 +1236,10 @@ namespace KspRetroLanding
                 Distance = double.PositiveInfinity,
                 RawDistance = double.PositiveInfinity,
                 WheelOffset = double.PositiveInfinity,
-                FootClearance = double.PositiveInfinity
+                FootClearance = double.PositiveInfinity,
+                EarlySupportClearance = double.PositiveInfinity,
+                NearestLandFootClearance = double.PositiveInfinity,
+                FarthestLandFootClearance = double.NegativeInfinity
             };
             foreach (Part part in vessel.parts)
             {
@@ -1249,7 +1326,15 @@ namespace KspRetroLanding
                 }
                 double contact = vessel.mainBody.ocean
                     ? FootprintGeometry.ContactSurfaceDistance(nearest, vessel.mainBody.GetAltitude(foot), true) : nearest;
-                if (contact == nearest && !double.IsPositiveInfinity(nearest)) ground.FootRayHits++;
+                if (contact == nearest && !double.IsPositiveInfinity(nearest))
+                {
+                    ground.FootRayHits++;
+                    ground.NearestLandFootClearance = Math.Min(ground.NearestLandFootClearance, contact);
+                    ground.FarthestLandFootClearance = Math.Max(ground.FarthestLandFootClearance, contact);
+                    // Reach terminal speed before the full suspension stroke can meet the ground.
+                    double travel = Vector3d.Dot((Vector3d)mount.TransformVector(collider.suspensionDistance * Vector3.up), up);
+                    ground.EarlySupportClearance = Math.Min(ground.EarlySupportClearance, contact - Math.Max(0, travel));
+                }
                 ground.FootClearance = Math.Min(ground.FootClearance, contact);
             }
         }
@@ -1368,6 +1453,9 @@ namespace KspRetroLanding
             bool entryBurn = command.Phase == Phase.EntryBurn;
             bool ignitionAllowed = command.Phase == Phase.Boostback || entryBurn || !altitudeBlocked;
             bool coasting = entryBurn || UsesCoastAttitude(command.Phase, altitudeBlocked) && !command.PrepareLandingAttitude;
+            if (entryBurn && !entryEnabledRcs && flight.Running == 0 && command.Engines != 0 &&
+                (alignment > Settings.IgnitionToleranceDegrees || (command.Engines & flight.Unsettled) != 0))
+                entryEnabledRcs = EnableTemporaryRcs();
             bool rcs = RcsEnabled;
             bool trackEntryRetrograde = actualThrust < 1 &&
                 (entryBurn || (command.Phase == Phase.Coast && flight.SeaLevelAltitude >= cfg.EntryBurnAltitude));
@@ -1393,9 +1481,7 @@ namespace KspRetroLanding
                 {
                     bool unsettled = e.NeedsUllage && !e.Issued && e.Stability < 0.99;
                     if (double.IsNaN(e.RequestedAt) && (!unsettled || rcs))
-                        e.QueueStart(now, (command.Phase == Phase.Boostback ?
-                            Math.Max(0, alignment - ignitionAngle) : alignment) / TurnDegreesPerSecond +
-                            (unsettled ? UllageAllowance : 0));
+                        e.QueueStart(now);
                     if (unsettled) ready = false;
                     // Continue settling while a starting engine still
                     // produces no thrust. RF can lose stability between ticks.
@@ -1731,7 +1817,10 @@ namespace KspRetroLanding
 
         private void OnModuleSnapshotSave(GameEvents.FromToAction<ProtoPartModuleSnapshot, ConfigNode> snapshot)
         {
-            if (mode != Mode.Control || !independentThrottle || snapshot.from.moduleRef == null) return;
+            if (mode != Mode.Control || snapshot.from.moduleRef == null) return;
+            if (snapshot.from.moduleRef is ModuleGimbal gimbal && finalGimbals.TryGetValue(gimbal, out FinalGimbalSettings original))
+                original.SaveOriginalRoll(snapshot.to);
+            if (!independentThrottle) return;
             EngineBinding binding = engines.Find(e => e.Engine == snapshot.from.moduleRef);
             if (binding != null) binding.SaveOriginalThrottle(snapshot.to);
         }
@@ -2073,6 +2162,7 @@ namespace KspRetroLanding
             controller?.CancelCatalogSearch();
             throttle = 0;
             ullaging = false;
+            ReleaseEntryRcs();
             ResetFinalGimbals();
             suspendedForWarp = false;
             if (prior == Mode.Control)
@@ -2088,6 +2178,8 @@ namespace KspRetroLanding
                                 e.Cancel(true);
                         vessel.Autopilot.SetMode(previousAutopilot);
                         vessel.ActionGroups.SetGroup(KSPActionGroup.SAS, previousSas);
+                        if (poweredLandingEnabledRcs || touchdownEnabledRcs)
+                            vessel.ActionGroups.SetGroup(KSPActionGroup.RCS, false);
                     }
                 }
                 finally
@@ -2102,6 +2194,7 @@ namespace KspRetroLanding
             }
             windowMechJeb = null;
             windowMechJebInhibit = null;
+            poweredLandingEnabledRcs = touchdownEnabledRcs = false;
             independentThrottle = false;
             state = message;
         }

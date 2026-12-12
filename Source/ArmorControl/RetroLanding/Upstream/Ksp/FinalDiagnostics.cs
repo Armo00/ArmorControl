@@ -19,7 +19,8 @@ namespace KspRetroLanding
         {
             public string save, vesselId, phase, mode, reason;
             public long unixMs;
-            public double ut, clearanceM, surfaceSpeedMps, horizontalSpeedMps, verticalSpeedMps;
+            public double ut, clearanceM, touchdownHeightReserveM, surfaceSpeedMps, horizontalSpeedMps, verticalSpeedMps;
+            public double supportClearanceSpreadM;
             public double timeToContactS;
             public double horizontalToDownSpeedRatio, handoffHorizontalRatioTarget;
             public bool descending;
@@ -27,7 +28,7 @@ namespace KspRetroLanding
             public double tiltLimitDeg, aimRateLimitDegS, bodyRateLimitDegS, rollRateLimitDegS, aimSlewDegS;
             public double requestedLateralMps2, actualLateralMps2, requestedUpMps2, actualUpMps2;
             public double thrustKn, tvcDeflectionDeg, tvcLimitDeg;
-            public int groundedWheels, enginesFiring;
+            public int groundedWheels, enginesFiring, footRayHits;
             public float mainThrottle, bankThrottle;
             public bool attitudeLimited, tvcLimited, tvcMeasured, contact;
             public Vector3 bodyAxis, rawAim, limitedAim, bodyDorsal, targetDorsal, velocity, thrustVector;
@@ -42,13 +43,14 @@ namespace KspRetroLanding
             public int moduleIndex, bit;
             public bool selected, starting, running, armed, limited;
             public float thrustKn, throttlePercent;
+            public Vector3 neutralMomentPerKn;
         }
 
         [Serializable]
         private sealed class GimbalSample
         {
             public int moduleIndex, pivot;
-            public bool limited, locked, hasActuation, hasDeflection, usesResponseSpeed;
+            public bool limited, locked, rollEnabled, hasActuation, hasDeflection, usesResponseSpeed;
             public float xDeg, yDeg, deflectionDeg, limitDeg, responseSpeed, limiterPercent;
             public float xpLimitDeg, xnLimitDeg, ypLimitDeg, ynLimitDeg;
             public Vector3 moduleDemand;
@@ -81,7 +83,11 @@ namespace KspRetroLanding
                     save = HighLogic.SaveFolder, vesselId = vessel.id.ToString("D"),
                     phase = command.Phase.ToString(), mode = mode.ToString(), reason = command.Reason, ut = now,
                     unixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    clearanceM = ground.Clearance, surfaceSpeedMps = velocity.magnitude,
+                    clearanceM = ground.Clearance, touchdownHeightReserveM = flight.TouchdownHeightReserve,
+                    footRayHits = ground.FootRayHits,
+                    supportClearanceSpreadM = ground.FootRayHits >= 2
+                        ? ground.FarthestLandFootClearance - ground.NearestLandFootClearance : 0,
+                    surfaceSpeedMps = velocity.magnitude,
                     timeToContactS = timeToContact,
                     horizontalSpeedMps = (velocity - flight.Vz * up).magnitude, verticalSpeedMps = flight.Vz,
                     descending = flight.Vz < 0,
@@ -132,7 +138,8 @@ namespace KspRetroLanding
                         part = engine.part.name, flightId = engine.part.flightID,
                         moduleIndex = engine.part.Modules.IndexOf(engine), bit = i, selected = selected,
                         running = running, starting = starting, armed = engine.EngineIgnited,
-                        thrustKn = engine.finalThrust, throttlePercent = engine.independentThrottle
+                        thrustKn = engine.finalThrust, neutralMomentPerKn = binding.NeutralMoment,
+                        throttlePercent = engine.independentThrottle
                             ? engine.independentThrottlePercentage : 100 * applied.mainThrottle
                     };
                     sample.thrustKn += reading.thrustKn;
@@ -187,7 +194,7 @@ namespace KspRetroLanding
                     result.Add(new GimbalSample
                     {
                         moduleIndex = gimbal.part.Modules.IndexOf(gimbal), pivot = i,
-                        limited = limited, locked = gimbal.gimbalLock, hasActuation = hasActuation,
+                        limited = limited, locked = gimbal.gimbalLock, rollEnabled = gimbal.enableRoll, hasActuation = hasActuation,
                         hasDeflection = hasDeflection, xDeg = axes.x, yDeg = axes.y, deflectionDeg = angle,
                         limitDeg = FinalGimbalSettings.Envelope(gimbal.gimbalRangeXP, gimbal.gimbalRangeXN,
                             gimbal.gimbalRangeYP, gimbal.gimbalRangeYN, gimbal.gimbalRange) * limiter,

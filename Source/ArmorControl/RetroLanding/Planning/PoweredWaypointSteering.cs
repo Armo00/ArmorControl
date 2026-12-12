@@ -19,13 +19,24 @@ namespace LandingPoc
         private const double FinalLateralReserve = 0.10;
         private const double FinalLateralFloor = 0.03;
 
-        internal static AttitudeVector AddCorrection(Phase phase, AttitudeVector baseline, AttitudeVector correction,
-            double up, double maximum, double horizontalSpeed, double remaining)
+        internal static bool AllowsCorrection(Command command) => !command.WaypointCorrectionLocked && !command.Emergency &&
+            command.Engines != 0 && (command.Phase == Phase.Main || (command.Phase == Phase.Final && !command.SelectsSingleEngine));
+
+        internal static double HandoffWeight(double timeToHandoff, double attitudeResponseSeconds)
         {
-            if (correction.Length < 1e-6 || remaining <= 0.6 || up <= 0 || maximum <= up ||
-                (phase != Phase.Main && phase != Phase.Final))
+            double fraction = Math.Max(0, Math.Min(1, timeToHandoff / attitudeResponseSeconds - 1));
+            return fraction * fraction * (3 - 2 * fraction);
+        }
+
+        internal static AttitudeVector AddCorrection(Command command, AttitudeVector baseline, AttitudeVector correction,
+            double up, double maximum, double horizontalSpeed, double remaining, AttitudeVector lateralAxis)
+        {
+            double handoffWeight = command.MainWaypointHandoffWeight ?? 1;
+            if (!AllowsCorrection(command) || handoffWeight <= 0 || correction.Length < 1e-6 ||
+                remaining <= 0.6 || up <= 0 || maximum <= up)
                 return baseline;
 
+            Phase phase = command.Phase;
             double reserve = phase == Phase.Final ? FinalLateralReserve : 0;
             double upBudget = up * (1 - reserve);
             double available = Math.Sqrt(Math.Max(0, maximum * maximum - upBudget * upBudget));
@@ -40,7 +51,9 @@ namespace LandingPoc
                 if (baseline.Length >= available - 0.1) return baseline;
             }
 
-            double weight = Math.Max(0, Math.Min(1, (remaining - 0.6) / 1.4));
+            // Unload optional steering while the main bank can still bring the
+            // airframe back toward the smaller terminal bank's braking vector.
+            double weight = Math.Max(0, Math.Min(1, (remaining - 0.6) / 1.4)) * handoffWeight;
             var corrected = baseline + Limited(correction, MaximumCorrection) * weight;
             // Preserve the deceleration direction when the stage is still moving quickly.
             if (horizontalSpeed > 12 && baseline.Length > 0.5)
@@ -49,7 +62,17 @@ namespace LandingPoc
                 double deficit = baseline.Length * 0.8 - corrected.Dot(brake);
                 if (deficit > 0) corrected += brake * deficit;
             }
-            return Limited(corrected, available);
+            corrected = Limited(corrected, available);
+            if (command.MainLateralBrakingFloor.HasValue)
+            {
+                double along = baseline.Dot(lateralAxis);
+                double floor = Math.Min(along, command.MainLateralBrakingFloor.Value);
+                double change = (corrected - baseline).Dot(lateralAxis);
+                // Ramp down the waypoint contribution as measured thrust uses up the braking margin.
+                if (along + change < floor)
+                    corrected = baseline + (corrected - baseline) * ((floor - along) / change);
+            }
+            return corrected;
         }
 
         internal static TouchdownEstimate Choose(Func<AttitudeVector, CancellationToken, TouchdownEstimate> predict,

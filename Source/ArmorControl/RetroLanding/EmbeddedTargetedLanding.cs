@@ -30,7 +30,7 @@ namespace KspRetroLanding
             internal LandingTuning Tuning;
             internal double CapturedAt, Delivered, DeliveredMagnitude, BoostDeadline;
             internal double NextFallbackAttempt;
-            internal double TrimMinimum, TrimMeasurement = double.NaN, ReferencePositionError, ReferenceVelocityError;
+            internal double TrimMinimum, ReferencePositionError, ReferenceVelocityError;
             internal double CorrectionAt, LastSearchMilliseconds;
             internal DirectGlideSampling GlideSampling;
             internal double GlideHandoffWeight = 1;
@@ -62,6 +62,7 @@ namespace KspRetroLanding
             internal BoostbackPreviewResult LastBoostbackPlan;
             internal bool StandardFallback, WaitingForEntry, ObservedAboveEntry;
             internal bool BoostUllageRequested, BoostIgnitionCommitted, UseJointPlan;
+            internal bool RetryBoostbackAfterCutoff, BoostbackBankRetryUsed;
             internal FootprintAero BoostAero;
             internal float RefreshBoostAero;
             internal string Warning;
@@ -461,6 +462,7 @@ namespace KspRetroLanding
             {
                 if (active.Leg == TargetedLeg.Boostback)
                     AbortBoostback(active, "settings_changed", "Landing settings changed during Boostback.");
+                active.RetryBoostbackAfterCutoff = false;
                 CancelTargetedSearch(active);
                 Array.Clear(active.Samples, 0, active.Samples.Length);
                 Array.Clear(active.Refresh, 0, active.Refresh.Length);
@@ -607,7 +609,8 @@ namespace KspRetroLanding
                 {
                     AbortBoostback(active, "no_improving_correction", "No useful Boostback correction. Checking glide after cutoff.");
                 }
-                else if (TryBoostbackBank(active, flight, now, up, estimate, correction, ref direction, out command))
+                else if (TryBoostbackBank(active, flight, now, up, estimate, correction, ref direction,
+                    out command, out string rejection))
                 {
                     if (command.Engines == 0 && (fallback != null || returnOnly && cfg.OptimizeRecoveryTrajectory))
                         ScheduleTargetedSearch(active, TargetedSearch.Boostback, flight, up, velocity, now);
@@ -623,16 +626,11 @@ namespace KspRetroLanding
                 }
                 else
                 {
-                    AbortBoostback(active, "thrust_limits_changed", "Boostback engines or max G changed. Checking glide after cutoff.");
+                    RejectBoostbackBank(active, flight, mayStart, rejection);
                 }
             }
 
-            if ((flight.Running | flight.Starting | flight.IssuedStarts) == 0 && thrust.sqrMagnitude < 1)
-            {
-                active.Leg = TargetedLeg.Recovery;
-                active.NextSearch = 0;
-                return false;
-            }
+            if (FinishBoostbackCutoff(active, flight, thrust.sqrMagnitude, mayStart, Time.realtimeSinceStartup)) return false;
             direction = active.LastBoostDirection.sqrMagnitude > 0 ? active.LastBoostDirection :
                 active.Boost == null ? up : BoostbackDirection(active, up);
             command = new Command { Phase = Phase.Boostback, Reason = "Boostback cutoff: " + active.CutoffReason };
@@ -640,23 +638,15 @@ namespace KspRetroLanding
         }
 
         private bool TryBoostbackBank(TargetedRecovery active, Flight flight, double now, Vector3d up,
-            BoostbackApproach estimate, BoostbackCorrectionResult correction, ref Vector3d direction, out Command command)
+            BoostbackApproach estimate, BoostbackCorrectionResult correction, ref Vector3d direction,
+            out Command command, out string rejection)
         {
             command = default;
+            rejection = null;
             long precision = active.Boost.PrecisionEngines;
             var fallback = active.Fallback;
             bool coarse = fallback != null && !HasBoostbackPrediction(correction);
             double remaining = fallback?.Remaining ?? Math.Max(0, active.Boost.DeltaV - active.Delivered);
-            if (!controller.TryBoostbackLimits(precision, flight, out double latestMinimum, out double trimMaximum))
-            {
-                active.LastBoostbackRejection = "precision_bank_unavailable";
-                return false;
-            }
-            if (active.TrimMeasurement != nextThrust)
-            {
-                active.TrimMinimum = latestMinimum;
-                active.TrimMeasurement = nextThrust;
-            }
             var previous = active.BoostStage;
             long previousMask = TargetedLandingGuidance.BoostbackMask(previous, precision, active.Boost.Engines);
             bool useCorrection = previousMask != 0 && correction?.AfterCorrection != null &&
@@ -671,24 +661,24 @@ namespace KspRetroLanding
             if (coarse && fallback.SamplesFromSource < 2 && previous == BoostbackStage.Initial && stage == BoostbackStage.Full)
                 stage = previous;
             long mask = TargetedLandingGuidance.BoostbackMask(stage, precision, active.Boost.Engines);
-            double minimum = active.TrimMinimum, maximum = trimMaximum;
-            if (mask != 0 && mask != precision &&
-                !controller.TryBoostbackLimits(mask, flight, out minimum, out maximum))
+            // Check only the group this stage will command. While aligning, check the upcoming start group.
+            bool main = stage == BoostbackStage.Full;
+            long checkedMask = main ? mask : precision;
+            if (!controller.TryBoostbackLimits(checkedMask, flight, out double minimum, out double maximum))
             {
-                active.LastBoostbackRejection = "main_bank_unavailable";
+                rejection = main ? "main_bank_unavailable" : "precision_bank_unavailable";
+                if (cfg.RecordTelemetry)
+                    Debug.Log("[RetroLanding] " + rejection + " " + controller.DescribeBoostbackBank(checkedMask, flight));
                 return false;
             }
-            if (previous != stage && stage == BoostbackStage.Fine)
+            if (!main) active.TrimMinimum = minimum;
+            bool enteringFine = previous != stage && stage == BoostbackStage.Fine;
+            if (enteringFine)
             {
                 active.FineStartedUt = now;
                 CancelTargetedSearch(active);
                 active.NextSearch = 0;
                 active.Correction = correction = null;
-                double budget = BoostbackImpulseRemaining(active);
-                double nominal = Math.Max(remaining / (trimMaximum / flight.Mass), cfg.AttitudeResponseSeconds);
-                double repairWindow = Math.Min(budget * flight.Mass / Math.Max(1e-3, minimum),
-                    Math.Max(nominal, active.Boost.BurnSeconds) * TargetedLandingGuidance.BoostbackImpulseLimit);
-                active.BoostDeadline = Math.Max(active.BoostDeadline, now + repairWindow + cfg.AttitudeResponseSeconds);
             }
             double thrust = stage == BoostbackStage.Fine ? coarse ?
                 remaining * flight.Mass / TargetedLandingGuidance.CorrectionInterval(stage) : minimum : maximum;
@@ -703,16 +693,31 @@ namespace KspRetroLanding
                     fallback.NextFuelCheck = now + 0.5;
                 }
                 double available = Math.Min(fallback.FuelLimit - active.DeliveredMagnitude, BoostbackImpulseRemaining(active));
-                if (available < minimum / flight.Mass * cfg.SampleSeconds) return false;
+                if (available < minimum / flight.Mass * cfg.SampleSeconds)
+                {
+                    rejection = "boostback_fuel_budget_exhausted";
+                    return false;
+                }
                 maximum = Math.Min(maximum, available * flight.Mass / cfg.SampleSeconds);
             }
             if (stage == BoostbackStage.Fine && useCorrection && correction?.Mask == mask) thrust = correction.Thrust;
-            double acceleration = mask == 0 ? 0 :
-                TargetedLandingGuidance.BoundedBoostbackThrust(thrust, minimum, maximum) / flight.Mass;
+            double commandedThrust = mask == 0 ? 0 :
+                TargetedLandingGuidance.BoundedBoostbackThrust(thrust, minimum, maximum);
+            if (enteringFine)
+            {
+                // Fine usually starts at minimum thrust. Its deadline must use the thrust of the command.
+                double nominalThrust = commandedThrust > 0 ? commandedThrust : maximum;
+                double nominal = Math.Max(remaining * flight.Mass / nominalThrust, cfg.AttitudeResponseSeconds);
+                double budget = BoostbackImpulseRemaining(active);
+                double repairWindow = Math.Min(budget * flight.Mass / Math.Max(1e-3, minimum),
+                    Math.Max(nominal, active.Boost.BurnSeconds) * TargetedLandingGuidance.BoostbackImpulseLimit);
+                active.BoostDeadline = Math.Max(active.BoostDeadline, now + repairWindow + cfg.AttitudeResponseSeconds);
+            }
             active.BoostStage = stage;
             command = new Command
             {
-                Phase = Phase.Boostback, Engines = mask, X = acceleration, PrepareBoostbackUllage = true,
+                Phase = Phase.Boostback, Engines = mask, X = mask == 0 ? 0 : commandedThrust / flight.Mass,
+                PrepareBoostbackUllage = true,
                 BoostbackIgnitionAngle = TargetedLandingGuidance.BoostbackIgnitionAngle(stage, cfg),
                 Reason = stage == BoostbackStage.Aligning ? "Aligning for Boostback" :
                     stage == BoostbackStage.Initial ? "Boostback inner bank" :
@@ -721,6 +726,43 @@ namespace KspRetroLanding
             };
             if (coarse) command.Reason += " (" + fallback.Source + ")";
             else if (active.Prediction == BoostbackPrediction.FarReturn) command.Reason += " (return trajectory)";
+            return true;
+        }
+
+        private static void RejectBoostbackBank(TargetedRecovery active, Flight flight, bool mayStart, string rejection)
+        {
+            active.LastBoostbackRejection = rejection;
+            bool startup = active.BoostStage == BoostbackStage.Aligning || active.BoostStage == BoostbackStage.Initial;
+            bool retry = startup && flight.Running == 0 && mayStart && !active.BoostbackBankRetryUsed &&
+                !active.StandardFallback && (rejection == "precision_bank_unavailable" || rejection == "main_bank_unavailable");
+            active.RetryBoostbackAfterCutoff = retry;
+            active.BoostbackBankRetryUsed |= retry;
+            AbortBoostback(active, rejection, retry
+                ? "Boostback engine group failed its live check. Replanning after shutdown."
+                : "Boostback stopped: " + rejection + ". Checking glide after cutoff.");
+        }
+
+        private static bool FinishBoostbackCutoff(TargetedRecovery active, Flight flight, double thrustSquared,
+            bool mayStart, float realtime)
+        {
+            if ((flight.Running | flight.Starting | flight.IssuedStarts) != 0 || !(thrustSquared < 1)) return false;
+            active.Leg = TargetedLeg.Recovery;
+            active.NextSearch = 0;
+            if (active.RetryBoostbackAfterCutoff && !active.StandardFallback && !active.LocalApproach && mayStart)
+            {
+                active.Boost = active.Cutoff = active.Glide = null;
+                active.Fallback = null;
+                active.Correction = null;
+                active.CutoffTrend = default;
+                active.CutoffInputs = "";
+                active.BoostStage = BoostbackStage.Aligning;
+                active.BoostCommandMask = 0;
+                active.BoostIgnitionCommitted = false;
+                active.UseJointPlan = false;
+                active.NextFallbackAttempt = 0;
+                active.NextBoostbackRetry = realtime;
+            }
+            active.RetryBoostbackAfterCutoff = false;
             return true;
         }
 
@@ -868,11 +910,11 @@ namespace KspRetroLanding
                 }
 
                 active.Boost = plan.DefaultAoa;
+                active.CutoffReason = null;
                 active.PlanSequence++;
                 active.Fallback = null;
                 SetBoostbackPrediction(active, active.Boost.ReturnOnly ? BoostbackPrediction.FarReturn : BoostbackPrediction.Far);
                 active.TrimMinimum = minimum;
-                active.TrimMeasurement = nextThrust;
                 active.UseJointPlan = active.Boost.JointPlan;
                 active.Glide = plan.GlideApproach;
                 double actualAlignment = Vector3.Angle(frame.up, (Vector3)BoostbackDirection(active,
@@ -958,7 +1000,7 @@ namespace KspRetroLanding
             active.AeroSampleStatus = FarSampleStatus.Ready;
 
             TargetedBasis(up, out Vector3d east, out Vector3d north);
-            Engine[] specs = controller.CaptureEngineMeasurements();
+            Engine[] specs = controller.CaptureEngineMeasurements(out Torque backupTorque);
             for (int i = 0; i < specs.Length; i++)
                 if (specs[i].Ignitions != engines[i].Ignitions)
                     specs[i] = specs[i].WithIgnitions(engines[i].Ignitions);
@@ -1003,7 +1045,7 @@ namespace KspRetroLanding
                 out double aimLatitude, out double aimLongitude);
             var input = new BoostbackPreviewInput
             {
-                Flight = flight, Engines = specs, Settings = cfg.Copy(), BackupTorque = BackupTorque(),
+                Flight = flight, Engines = specs, Settings = cfg.Copy(), BackupTorque = backupTorque,
                 Radius = active.Body.Radius, RotationRate = RotationRate(active.Body),
                 Latitude = latitude, Longitude = longitude,
                 EastSpeed = Vector3d.Dot(east, velocity), NorthSpeed = Vector3d.Dot(north, velocity),

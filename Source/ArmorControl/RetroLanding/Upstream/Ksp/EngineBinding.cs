@@ -166,6 +166,8 @@ namespace KspRetroLanding
         public Engine Spec(Transform frame, Vector3 center)
         {
             Vector3 mounting = Vector3.zero, moment = Vector3.zero, authority = Vector3.zero;
+            Vector3 terminalAuthority = Vector3.zero;
+            double terminalRange = 0;
             Vector3 axis = Vector3.zero;
             float totalWeight = 0;
             for (int i = 0; i < Engine.thrustTransforms.Count; i++)
@@ -175,20 +177,24 @@ namespace KspRetroLanding
                 Vector3 force = -nozzle.forward, position = nozzle.position;
                 ModuleGimbal matched = null;
                 Transform pivot = null;
-                foreach (ModuleGimbal gimbal in gimbals)
+                // A nozzle can sit under several animated pivots. Undo their rotations
+                // from the nozzle outward so the force and position are measured at neutral.
+                for (Transform ancestor = nozzle; ancestor != null && ancestor != Engine.part.transform; ancestor = ancestor.parent)
                 {
-                    if (gimbal.gimbalTransforms == null) continue;
-                    int index = gimbal.gimbalTransforms.FindIndex(t => t != null && (nozzle == t || nozzle.IsChildOf(t)));
-                    if (index < 0) continue;
-                    matched = gimbal;
-                    pivot = gimbal.gimbalTransforms[index];
-                    if (pivot.parent != null && gimbal.initRots != null && index < gimbal.initRots.Count)
+                    foreach (ModuleGimbal gimbal in gimbals)
                     {
-                        Quaternion neutral = pivot.parent.rotation * gimbal.initRots[index] * Quaternion.Inverse(pivot.rotation);
-                        force = neutral * force;
-                        position = pivot.position + neutral * (position - pivot.position);
+                        int index = gimbal.gimbalTransforms?.IndexOf(ancestor) ?? -1;
+                        if (index < 0) continue;
+                        matched = gimbal;
+                        pivot = ancestor;
+                        if (pivot.parent != null && gimbal.initRots != null && index < gimbal.initRots.Count)
+                        {
+                            Quaternion neutral = pivot.parent.rotation * gimbal.initRots[index] * Quaternion.Inverse(pivot.rotation);
+                            force = neutral * force;
+                            position = pivot.position + neutral * (position - pivot.position);
+                        }
+                        break;
                     }
-                    break;
                 }
                 Vector3 direction = frame.InverseTransformDirection(force);
                 Vector3 offset = frame.InverseTransformDirection(position - center);
@@ -198,7 +204,15 @@ namespace KspRetroLanding
                 moment += weight * Vector3.Cross(offset, direction);
                 totalWeight += weight;
                 if (matched != null && GimbalAvailable(matched))
-                    authority += weight * GimbalAuthority(matched, mount, direction);
+                {
+                    Vector3 available = GimbalAuthority(matched, mount, direction);
+                    authority += weight * available;
+                    float envelope = FinalGimbalSettings.Envelope(matched.gimbalRangeXP, matched.gimbalRangeXN,
+                        matched.gimbalRangeYP, matched.gimbalRangeYN, matched.gimbalRange);
+                    float fraction = FinalGimbalSettings.RangeFraction(envelope, 0);
+                    terminalAuthority += weight * fraction * new Vector3(available.x, 0, available.z);
+                    terminalRange = Math.Max(terminalRange, envelope * fraction * matched.gimbalLimiter / 100);
+                }
             }
             NeutralMoment = totalWeight > 0 ? moment / totalWeight : Vector3.zero;
             InstallationPosition = null;
@@ -215,7 +229,12 @@ namespace KspRetroLanding
             return new Engine(mounting.x, mounting.z, usable ? Min : 0, usable ? Max : 0, Ignitions,
                 SpoolSeconds, Engine.allowShutdown, authority.x > 0 || authority.z > 0,
                 new Torque(NeutralMoment.x, NeutralMoment.y, NeutralMoment.z), new Torque(authority.x, authority.y, authority.z),
-                new Torque(axis.x, axis.y, axis.z), Isp);
+                new Torque(axis.x, axis.y, axis.z), Isp)
+            {
+                TerminalAuthority = new Torque(terminalAuthority.x, 0, terminalAuthority.z) * (1 / totalWeight),
+                TerminalRange = terminalRange,
+                TerminalAuthorityMeasured = true
+            };
         }
 
         private static Vector3 GimbalAuthority(ModuleGimbal gimbal, Vector3 offset, Vector3 direction)
@@ -345,11 +364,13 @@ namespace KspRetroLanding
             Issued = false;
         }
 
-        public void QueueStart(double now, double preparationSeconds)
+        public void QueueStart(double now)
         {
             RequestedAt = now;
-            StartDeadline = now + preparationSeconds + Math.Max(6, SpoolSeconds + 2);
+            StartDeadline = double.PositiveInfinity;
         }
+
+        internal bool IgnitionTimedOut(double now) => Issued && now > StartDeadline;
 
         public void Activate(double now)
         {

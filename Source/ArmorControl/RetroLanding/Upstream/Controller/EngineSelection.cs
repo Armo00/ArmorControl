@@ -198,36 +198,29 @@ namespace LandingPoc
             AcceptCatalogBatch();
             List<Group> candidates = groups;
             double best = 0;
-            long centerMask = 0;
-            foreach (Group option in terminalGroups)
-                if (option.CenteredSingle && TryBoostbackLimits(option.Mask, flight, out _, out _))
-                    centerMask |= option.Mask;
-            var centeredGroups = centerMask == 0
-                ? terminalGroups.Where(group => group.Count > 1 && group.CenteredInstallation)
-                    .OrderBy(group => group, Comparer<Group>.Create(Group.InsideFirst)).ToList()
-                : null;
+            var preferred = Group.PreferredBoostbackPrecision(terminalGroups.Where(option =>
+                TryBoostbackLimits(option.Mask, flight, out _, out _)));
 
             long finalStarts = 0;
             for (int i = 0; i < specs.Length; i++)
                 if (specs[i].Ignitions == 1) finalStarts |= 1L << i;
             foreach (Group bank in candidates)
             {
-                if (centerMask != 0 && (bank.Mask & centerMask) == 0) continue;
+                Group inner = preferred.FirstOrDefault(option => Subset(option.Mask, bank.Mask));
+                if (preferred.Length != 0 && inner == null) continue;
                 if (!TryBoostbackLimits(bank.Mask, flight, out _, out double maximum) || maximum < best) continue;
                 if (maximum == best && main != 0)
                 {
                     Group current = LiveGroup(main);
-                    int centered = centerMask == 0 ? 0 :
+                    int centered = preferred.Length == 0 ? 0 :
                         current.CenteredInstallation.CompareTo(bank.CenteredInstallation);
                     if (centered > 0 || (centered == 0 && CompareGroups(bank, current) >= 0)) continue;
                 }
-                Group inner = centeredGroups?.Find(option => option.Mask != bank.Mask &&
-                    Subset(option.Mask, bank.Mask) && TryBoostbackLimits(option.Mask, flight, out _, out _));
                 Group reserve = null;
                 foreach (Group option in terminalGroups)
                 {
-                    if (inner == null && (centerMask == 0 || (option.Mask & centerMask) == option.Mask) &&
-                        Subset(option.Mask, bank.Mask) && TryBoostbackLimits(option.Mask, flight, out _, out _))
+                    if (inner == null && Subset(option.Mask, bank.Mask) &&
+                        TryBoostbackLimits(option.Mask, flight, out _, out _))
                         inner = option;
                     if (reserve == null && (option.Mask & bank.Mask & finalStarts) == 0 &&
                         (option.Mask & fixedEngines) == 0 && Eligible(option, flight) &&
